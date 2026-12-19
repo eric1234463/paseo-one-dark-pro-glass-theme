@@ -2,6 +2,6 @@
   "id": "paseo-one-dark-pro-glass-theme",
   "description": "T3 Soft for Paseo, with improved Agent log, Codex Next Prompt pill, and latest turn summary.",
   "requirements": {
-    "paseo": ">=0.22.0"
+    "paseo": ">=0.21.6"
   }
 }

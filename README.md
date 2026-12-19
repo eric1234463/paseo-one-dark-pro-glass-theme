@@ -61,7 +61,7 @@ npm run typecheck
 paseo plugin install /Users/eric/personal-project/paseo-one-dark-pro-glass-theme
 ```
 
-Requires Paseo daemon and client 0.22.0 or later. Developed against Paseo
+Requires Paseo daemon and client 0.21.6 or later. Developed against Paseo
 Plugin SDK 0.22.0 (`@getpaseo/plugin`). Newer client APIs
 (`addComposerPillItem`, `addChatFooterItem`, `addAction`, `addKeybinding`) are
 also guarded at runtime for graceful degradation. Then pick **T3 Soft** under
