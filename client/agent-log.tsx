@@ -1,49 +1,128 @@
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Pressable, ScrollView, Text } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { z } from "zod";
 
 const kind = "agent-log";
+const statusSchema = z.enum(["running", "completed", "failed", "canceled"]);
+type AgentLogStatus = z.infer<typeof statusSchema>;
+
 const schema = z.object({
   description: z.string(),
   log: z.string(),
   failed: z.boolean(),
+  // Optional so historical version 1 agent-log rows remain valid.
+  status: statusSchema.optional(),
+  subAgentType: z.string().optional(),
 });
+
+function resolveStatusMeta(status: AgentLogStatus, colors: PluginTimelineItemProps["theme"]["colors"]) {
+  switch (status) {
+    case "running":
+      return { label: "Running", icon: "Clock", color: colors.accent };
+    case "failed":
+      return { label: "Failed", icon: "CircleAlert", color: colors.statusDanger };
+    case "canceled":
+      return { label: "Canceled", icon: "Ban", color: colors.statusWarning };
+    case "completed":
+      return { label: "Completed", icon: "CircleCheck", color: colors.statusSuccess };
+  }
+}
 
 function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema>>) {
   const [expanded, setExpanded] = useState(false);
-  const { description, log, failed } = item.data;
+  const { description, log, failed, subAgentType } = item.data;
+  const trimmedDescription = description.trim();
+  const trimmedType = subAgentType?.trim() ?? "";
+  const status: AgentLogStatus = item.data.status ?? (failed ? "failed" : "completed");
   const colors = theme.colors;
-  const label = failed ? "Agent log · Failed" : "Agent log";
-  const color = failed ? colors.statusDanger : colors.foregroundMuted;
+  const statusMeta = resolveStatusMeta(status, colors);
+  const heading = trimmedType ? `Agent log · ${trimmedType}` : "Agent log";
+  const accessibilityLabel = trimmedDescription
+    ? `${heading}, ${statusMeta.label}, ${trimmedDescription}`
+    : `${heading}, ${statusMeta.label}`;
+  const baseFontSize = theme.fontSize?.base ?? 14;
+  const smallFontSize = theme.fontSize?.sm ?? 12;
+  const codeFontSize = theme.fontSize?.code ?? 12;
 
   return (
-    <>
+    <View style={{ marginVertical: 2 }}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={description ? `${label}, ${description}` : label}
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={expanded ? "Collapses agent log output" : "Expands agent log output"}
         accessibilityState={{ expanded }}
         onPress={() => setExpanded((value) => !value)}
         style={({ pressed }) => ({
           flexDirection: "row",
-          alignItems: "center",
+          alignItems: "flex-start",
           gap: 8,
           minHeight: 44,
-          paddingHorizontal: 4,
-          backgroundColor: pressed ? colors.surface1 : "transparent",
+          paddingHorizontal: 10,
+          paddingVertical: 8,
+          borderWidth: 1,
+          borderColor: colors.border,
+          borderTopLeftRadius: 8,
+          borderTopRightRadius: 8,
+          borderBottomLeftRadius: expanded ? 0 : 8,
+          borderBottomRightRadius: expanded ? 0 : 8,
+          backgroundColor: pressed ? colors.surface2 : colors.surface1,
         })}
       >
-        <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={14} color={color} />
-        <Text style={{ flexShrink: 1, fontSize: 14, color }}>{label}</Text>
+        <View style={{ marginTop: 2 }}>
+          <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <Text style={{ fontSize: smallFontSize, fontWeight: "500", color: colors.foregroundMuted }}>
+              {heading}
+            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              <Icon name={statusMeta.icon} size={12} color={statusMeta.color} />
+              <Text style={{ fontSize: smallFontSize, fontWeight: "600", color: statusMeta.color }}>
+                {statusMeta.label}
+              </Text>
+            </View>
+          </View>
+          {trimmedDescription ? (
+            <Text
+              numberOfLines={expanded ? undefined : 2}
+              style={{ fontSize: baseFontSize, lineHeight: Math.round(baseFontSize * 1.4), color: colors.foreground }}
+            >
+              {trimmedDescription}
+            </Text>
+          ) : null}
+        </View>
       </Pressable>
       {expanded && (
-        <ScrollView nestedScrollEnabled style={{ maxHeight: 240 }} contentContainerStyle={{ paddingHorizontal: 8 }}>
-          {description ? <Text selectable style={{ color: colors.foreground }}>{description}</Text> : null}
-          <Text selectable style={{ color: colors.foregroundMuted }}>{log}</Text>
+        <ScrollView
+          nestedScrollEnabled
+          style={{
+            maxHeight: 240,
+            borderWidth: 1,
+            borderTopWidth: 0,
+            borderColor: colors.border,
+            borderBottomLeftRadius: 8,
+            borderBottomRightRadius: 8,
+            backgroundColor: colors.surface0,
+          }}
+          contentContainerStyle={{ paddingHorizontal: 10, paddingVertical: 8 }}
+        >
+          <Text
+            selectable
+            style={{
+              fontFamily: "monospace",
+              fontSize: codeFontSize,
+              lineHeight: Math.round(codeFontSize * 1.5),
+              color: colors.foregroundMuted,
+            }}
+          >
+            {log}
+          </Text>
         </ScrollView>
       )}
-    </>
+    </View>
   );
 }
 
@@ -57,15 +136,18 @@ export function contributeAgentLog(client: PluginClientContext) {
       if (detail.type !== "sub_agent" || detail.childSessionId || !detail.log?.trim()) return undefined;
       const error = item.status === "failed" ? item.error : null;
       const errorText = error == null || typeof error === "string" ? error : JSON.stringify(error, null, 2);
+      const subAgentType = detail.subAgentType?.trim();
       return {
         items: [{
           type: "plugin",
           kind,
           version: 1,
           data: {
-            description: detail.description ?? "",
+            description: detail.description?.trim() ?? "",
             log: !errorText ? detail.log : `${detail.log}\n\n${errorText}`,
             failed: item.status === "failed",
+            status: item.status,
+            ...(subAgentType ? { subAgentType } : {}),
           },
         }],
       };
