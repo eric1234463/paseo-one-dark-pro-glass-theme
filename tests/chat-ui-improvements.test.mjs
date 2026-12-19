@@ -10,7 +10,7 @@ const moduleCache = new Map();
 
 const norm = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
-async function loadTsModule(relativePath, mocks = {}) {
+async function loadTsModule(relativePath, mocks = {}, options = {}) {
   const url = new URL(relativePath, import.meta.url);
   let outputText = moduleCache.get(url.href);
   if (!outputText) {
@@ -25,17 +25,41 @@ async function loadTsModule(relativePath, mocks = {}) {
     moduleCache.set(url.href, outputText);
   }
   const module = { exports: {} };
+  const jsxRuntime = options.jsxRuntime ?? {
+    jsx: () => null,
+    jsxs: () => null,
+    Fragment: Symbol("Fragment"),
+  };
   const require = (request) => {
     if (Object.hasOwn(mocks, request)) return mocks[request];
     if (request === "zod") return { z };
     if (request === "react") return React;
-    if (request === "react/jsx-runtime") {
-      return { jsx: () => null, jsxs: () => null, Fragment: Symbol("Fragment") };
-    }
+    if (request === "react/jsx-runtime") return jsxRuntime;
     throw new Error(`Unexpected import in ${relativePath}: ${request}`);
   };
   vm.runInNewContext(outputText, { module, exports: module.exports, require, console });
   return module.exports;
+}
+
+const elementJsxRuntime = {
+  jsx: (type, props) => ({ type, props: props ?? {} }),
+  jsxs: (type, props) => ({ type, props: props ?? {} }),
+  Fragment: Symbol("Fragment"),
+};
+
+function findElements(node, predicate, results = []) {
+  if (node == null || typeof node === "boolean" || typeof node === "string" || typeof node === "number") {
+    return results;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, results);
+    return results;
+  }
+  if (typeof node === "object" && "props" in node) {
+    if (predicate(node)) results.push(node);
+    findElements(node.props?.children, predicate, results);
+  }
+  return results;
 }
 
 const rnStub = {
@@ -108,7 +132,7 @@ test("summarizeTurnEntries computes truthful deduplicated counts and hides empty
 
   assert.deepEqual(norm(summary), {
     turnId: "t2",
-    commands: 2,
+    commands: 1,
     filesEdited: 1,
     filesRead: 1,
     searches: 1,
@@ -119,7 +143,7 @@ test("summarizeTurnEntries computes truthful deduplicated counts and hides empty
   assert.deepEqual(
     norm(summaryMod.formatTurnSummaryParts(summary).map((p) => `${p.text}:${p.tone}`)),
     [
-      "2 cmds:muted",
+      "1 cmd:muted",
       "1 file edited:muted",
       "1 file read:muted",
       "1 search:muted",
@@ -130,11 +154,222 @@ test("summarizeTurnEntries computes truthful deduplicated counts and hides empty
   );
   assert.equal(
     summaryMod.formatTurnSummaryAccessibilityLabel(summary),
-    "Latest turn: 2 commands, 1 file edited, 1 file read, 1 search, 1 fetch, 1 sub-agent, 2 failed",
+    "Latest turn: 1 command, 1 file edited, 1 file read, 1 search, 1 fetch, 1 sub-agent, 2 failed",
   );
   assert.equal(summaryMod.isTurnSummaryVisibleStatus("idle"), true);
   assert.equal(summaryMod.isTurnSummaryVisibleStatus("running"), false);
   assert.equal(summaryMod.isTurnSummaryVisibleStatus("error"), false);
+});
+
+test("summarizeTurnEntries counts each failed call only once in failed after dedup and keeps failed-only summaries visible", async () => {
+  const summaryMod = await loadTsModule("../shared/turn-summary.ts");
+
+  const failedOnly = summaryMod.summarizeTurnEntries([
+    { turnId: "tf", item: { type: "tool_call", callId: "s1", status: "running", detail: { type: "shell" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "s1", status: "failed", detail: { type: "shell" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "s1", status: "failed", detail: { type: "shell" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "e1", status: "failed", detail: { type: "edit", filePath: "a.ts" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "w1", status: "failed", detail: { type: "write", filePath: "b.ts" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "r1", status: "completed", detail: { type: "read", filePath: "c.ts" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "r1", status: "failed", detail: { type: "read", filePath: "c.ts" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "q1", status: "failed", detail: { type: "search" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "f1", status: "failed", detail: { type: "fetch" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "sa1", status: "failed", detail: { type: "sub_agent" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "p1", status: "pending", detail: { type: "shell" } } },
+    { turnId: "tf", item: { type: "tool_call", callId: "x1", status: "canceled", detail: { type: "read", filePath: "d.ts" } } },
+  ], "tf");
+
+  assert.deepEqual(norm(failedOnly), {
+    turnId: "tf",
+    commands: 0,
+    filesEdited: 0,
+    filesRead: 0,
+    searches: 0,
+    fetches: 0,
+    subAgents: 0,
+    failed: 7,
+  });
+  assert.deepEqual(
+    norm(summaryMod.formatTurnSummaryParts(failedOnly).map((p) => `${p.text}:${p.tone}`)),
+    ["7 failed:danger"],
+  );
+  assert.equal(summaryMod.formatTurnSummaryAccessibilityLabel(failedOnly), "Latest turn: 7 failed");
+
+  const retriedToSuccess = summaryMod.summarizeTurnEntries([
+    { turnId: "tr", item: { type: "tool_call", callId: "s1", status: "failed", detail: { type: "shell" } } },
+    { turnId: "tr", item: { type: "tool_call", callId: "s1", status: "completed", detail: { type: "shell" } } },
+    { turnId: "tr", item: { type: "tool_call", callId: "r2", status: "completed", detail: { type: "read", filePath: "ok.ts" } } },
+    { turnId: "tr", item: { type: "tool_call", callId: "r3", status: "failed", detail: { type: "read", filePath: "bad.ts" } } },
+    { turnId: "tr", item: { type: "tool_call", callId: "q2", status: "completed", detail: { type: "search" } } },
+    { turnId: "tr", item: { type: "tool_call", callId: "q3", status: "failed", detail: { type: "search" } } },
+    { turnId: "tr", item: { type: "tool_call", callId: "p2", status: "pending", detail: { type: "fetch" } } },
+    { turnId: "tr", item: { type: "tool_call", callId: "c2", status: "canceled", detail: { type: "sub_agent" } } },
+  ], "tr");
+
+  assert.deepEqual(norm(retriedToSuccess), {
+    turnId: "tr",
+    commands: 1,
+    filesEdited: 0,
+    filesRead: 1,
+    searches: 1,
+    fetches: 0,
+    subAgents: 0,
+    failed: 2,
+  });
+});
+
+test("manifest requires Paseo >=0.21.6 while package.json and package-lock.json pin SDK 0.22.0", async () => {
+  const manifest = JSON.parse(await readFile(new URL("../paseo-plugin.json", import.meta.url), "utf8"));
+  const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const lock = JSON.parse(await readFile(new URL("../package-lock.json", import.meta.url), "utf8"));
+
+  assert.equal(manifest.requirements?.paseo, ">=0.21.6");
+  assert.equal(pkg.devDependencies?.["@getpaseo/plugin"], "0.22.0");
+  assert.equal(lock.packages?.[""]?.devDependencies?.["@getpaseo/plugin"], "0.22.0");
+  assert.equal(lock.packages?.["node_modules/@getpaseo/plugin"]?.version, "0.22.0");
+});
+
+test("compact mobile Next Prompt pill opens popover with full prompt, guards non-empty draft, inserts, and dismisses", async () => {
+  const shared = await loadTsModule("../shared/next-prompt.ts");
+  let currentAgent = null;
+  let currentComposer = null;
+  const metadataClears = [];
+  const hooks = {
+    useActionScope: () => null,
+    useAgent: (_agentId, selector) => (currentAgent ? selector(currentAgent) : null),
+    useComposers: () => (currentComposer ? [currentComposer] : []),
+    usePaseo: () => ({
+      agents: {
+        ref: (id) => ({
+          setMetadata: async (patch) => { metadataClears.push({ id, patch }); },
+        }),
+      },
+    }),
+  };
+  const mod = await loadTsModule("../client/next-prompt.tsx", {
+    "../shared/next-prompt": shared,
+    "@getpaseo/plugin/client": hooks,
+    "@getpaseo/plugin/client/ui": uiStub,
+    "react-native": rnStub,
+    react: {
+      useCallback: (fn) => fn,
+      useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    },
+  }, { jsxRuntime: elementJsxRuntime });
+
+  let PillComponent;
+  const cleanup = mod.contributeNextPrompt({
+    addTimelineRenderer: () => () => {},
+    addAction: () => () => {},
+    addKeybinding: () => () => {},
+    addComposerPillItem(entry) {
+      PillComponent = entry.Component;
+      return () => {};
+    },
+  });
+
+  const fullPrompt = "Run the full regression suite and summarize every failing case before editing anything else.";
+  const theme = {
+    colors: {
+      surface0: "#141414",
+      surface1: "#1B1B1B",
+      surface2: "#2C2C2C",
+      border: "#242424",
+      foreground: "#F5F5F5",
+      foregroundMuted: "#A3A3A3",
+      accent: "#51A2FF",
+      accentForeground: "#141414",
+      statusSuccess: "#22C55E",
+      statusWarning: "#EAB308",
+      statusDanger: "#EF4444",
+    },
+    fontSize: { sm: 12, base: 14, content: 14 },
+  };
+  const compactLayout = { compact: true, platform: "ios" };
+  let PopoverComponent = null;
+  let closed = 0;
+  const composerCalls = [];
+
+  const renderPill = () => PillComponent({
+    agentId: currentAgent.id,
+    workspaceId: "ws-1",
+    host: { id: "host-mobile", label: "Mobile" },
+    layout: compactLayout,
+    theme,
+    openScreen: () => {},
+    openPopover: (Component) => { PopoverComponent = Component; },
+  });
+  const renderPopover = () => PopoverComponent({
+    agentId: currentAgent.id,
+    workspaceId: "ws-1",
+    host: { id: "host-mobile", label: "Mobile" },
+    layout: compactLayout,
+    theme,
+    openScreen: () => {},
+    close: () => { closed += 1; },
+  });
+
+  // Turn 1: non-empty draft blocks Insert, full prompt is shown.
+  currentAgent = {
+    id: "agent-m1",
+    status: "idle",
+    metadata: { [shared.nextPromptMetadataKey]: { turnId: "turn-1", prompt: fullPrompt } },
+  };
+  currentComposer = {
+    prompt: "Keep existing text",
+    setPrompt: (text) => composerCalls.push(["set", text]),
+    focus: async (opts) => composerCalls.push(["focus", opts]),
+    send: () => composerCalls.push(["send"]),
+  };
+
+  const pillTree = renderPill();
+  const [pill] = findElements(pillTree, (el) => el.type === "ComposerPill");
+  assert.ok(pill);
+  assert.equal(pill.props.label, "Next prompt");
+  pill.props.onPress();
+  assert.equal(typeof PopoverComponent, "function");
+
+  const blockedPopover = renderPopover();
+  assert.equal(findElements(blockedPopover, (el) => el.type === "Text" && el.props.children === fullPrompt).length, 1);
+  const [blockedInsert] = findElements(blockedPopover, (el) => el.props.accessibilityLabel === "Insert next prompt into empty draft");
+  assert.equal(blockedInsert.props.disabled, true);
+  assert.equal(blockedInsert.props.accessibilityState?.disabled, true);
+  blockedInsert.props.onPress();
+  assert.deepEqual(composerCalls, []);
+  assert.equal(closed, 0);
+
+  // Empty draft enables Insert, sets full prompt, focuses end, never sends, closes, and hides pill.
+  currentComposer = { ...currentComposer, prompt: "" };
+  const readyPopover = renderPopover();
+  const [readyInsert] = findElements(readyPopover, (el) => el.props.accessibilityLabel === "Insert next prompt into empty draft");
+  assert.equal(readyInsert.props.disabled, false);
+  readyInsert.props.onPress();
+  assert.deepEqual(norm(composerCalls), [
+    ["set", fullPrompt],
+    ["focus", { selection: { start: fullPrompt.length, end: fullPrompt.length } }],
+  ]);
+  assert.equal(closed, 1);
+  assert.equal(renderPill(), null);
+  assert.deepEqual(metadataClears, []);
+
+  // Turn 2: Dismiss clears metadata, closes popover, and hides pill.
+  PopoverComponent = null;
+  currentAgent = {
+    id: "agent-m1",
+    status: "idle",
+    metadata: { [shared.nextPromptMetadataKey]: { turnId: "turn-2", prompt: fullPrompt } },
+  };
+  const turn2PillTree = renderPill();
+  const [turn2Pill] = findElements(turn2PillTree, (el) => el.type === "ComposerPill");
+  turn2Pill.props.onPress();
+  const turn2Popover = renderPopover();
+  const [dismissButton] = findElements(turn2Popover, (el) => el.props.accessibilityLabel === "Dismiss next prompt suggestion");
+  dismissButton.props.onPress();
+  assert.equal(closed, 2);
+  assert.deepEqual(norm(metadataClears), [{ id: "agent-m1", patch: { [shared.nextPromptMetadataKey]: null } }]);
+  assert.equal(renderPill(), null);
+
+  cleanup();
 });
 
 test("next-prompt dismiss store isolates host/agent pairs and never overwrites drafts", async () => {

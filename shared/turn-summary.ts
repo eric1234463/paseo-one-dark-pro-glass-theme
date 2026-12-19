@@ -70,8 +70,11 @@ export function summarizeTurnEntries(
 
   for (const item of toolCalls.values()) {
     const status = item.status;
-    if (status !== "completed" && status !== "failed") continue;
-    if (status === "failed") failed += 1;
+    if (status === "failed") {
+      failed += 1;
+      continue;
+    }
+    if (status !== "completed") continue;
 
     const detail = item.detail;
     if (!detail) continue;
@@ -81,7 +84,6 @@ export function summarizeTurnEntries(
         break;
       case "edit":
       case "write": {
-        if (status !== "completed") break;
         const path = detail.filePath?.trim() ?? "";
         if (path) editedFiles.add(path);
         else anonymousEdits += 1;
