@@ -21,6 +21,7 @@ async function loadPluginContribution(events) {
   };
   const modules = {
     "./client/agent-log": { contributeAgentLog: contribution("agent-log") },
+    "./client/malformed-tool-call": { contributeMalformedToolCall: contribution("malformed-tool-call") },
     "./client/next-prompt": { contributeNextPrompt: contribution("next-prompt") },
     "./client/turn-summary": { contributeTurnSummary: contribution("turn-summary") },
   };
@@ -57,14 +58,16 @@ test("registers the theme and supporting features without a sidebar view", async
   assert.deepEqual(registeredMethods, ["addTheme"]);
   assert.deepEqual(events, [
     "register:agent-log",
+    "register:malformed-tool-call",
     "register:next-prompt",
     "register:turn-summary",
   ]);
 
   cleanup();
 
-  assert.deepEqual(events.slice(3), [
+  assert.deepEqual(events.slice(4), [
     "cleanup:agent-log",
+    "cleanup:malformed-tool-call",
     "cleanup:next-prompt",
     "cleanup:turn-summary",
   ]);

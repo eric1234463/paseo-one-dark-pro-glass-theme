@@ -23,6 +23,13 @@ collapsed, full text when expanded) and an explicit status badge (**Running**,
 version 1 `agent-log` rows without `status` or `subAgentType` continue to
 render. Keep **Expand thinking** off to open raw reasoning on demand.
 
+Assistant messages that contain raw `<atem:function_calls>` XML — some
+models emit an intended tool call as plain text instead of a native call —
+are sanitized by `client/malformed-tool-call.tsx`: the XML block is removed,
+surrounding prose still renders as Markdown, and a muted notice names the
+call that was not executed. This is display-only; the lost call itself must
+be fixed upstream in the agent or provider.
+
 Assistant messages, including interim explanations, rendered Markdown tables
 and final replies, stay in the timeline alongside user messages, plans and
 permission prompts. Paseo owns the display setting and remembers the choice

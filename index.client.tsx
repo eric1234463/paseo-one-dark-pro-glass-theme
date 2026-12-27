@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { contributeAgentLog } from "./client/agent-log";
+import { contributeMalformedToolCall } from "./client/malformed-tool-call";
 import { contributeNextPrompt } from "./client/next-prompt";
 import { contributeTurnSummary } from "./client/turn-summary";
 
@@ -27,10 +28,12 @@ export default function contribute(client: PluginClientContext) {
     },
   });
   const removeAgentLog = contributeAgentLog(client);
+  const removeMalformedToolCall = contributeMalformedToolCall(client);
   const removeNextPrompt = contributeNextPrompt(client);
   const removeTurnSummary = contributeTurnSummary(client);
   return () => {
     removeAgentLog();
+    removeMalformedToolCall();
     removeNextPrompt();
     removeTurnSummary();
   };

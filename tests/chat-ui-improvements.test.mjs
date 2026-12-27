@@ -718,6 +718,70 @@ test("agent-log keeps historical v1 schema compatibility and exposes explicit st
   cleanup();
 });
 
+test("malformed-tool-call strips raw function_calls XML from assistant messages and keeps prose", async () => {
+  const shared = await loadTsModule("../shared/malformed-tool-call.ts");
+  const open = "<atem:function_calls>";
+  const close = "</atem:function_calls>";
+  const xml = `${open}\n<atem:invoke name="ctx_execute">\n<atem:parameter name="language">shell</atem:parameter>\n</atem:invoke>\n${close}`;
+
+  assert.equal(shared.extractMalformedToolCalls("ordinary reply"), null);
+  // Mentioning the tag without an invoke is prose, not a malformed call.
+  assert.equal(shared.extractMalformedToolCalls(`discussing ${open} syntax`), null);
+  assert.deepEqual(norm(shared.extractMalformedToolCalls(xml)), { cleanedText: "", toolNames: ["ctx_execute"] });
+  assert.deepEqual(norm(shared.extractMalformedToolCalls(`Dispatching now.\n\n${xml}\n\nThen checking.`)), {
+    cleanedText: "Dispatching now.\n\nThen checking.",
+    toolNames: ["ctx_execute"],
+  });
+  // Unterminated block (still streaming) is stripped with its invoke name.
+  assert.deepEqual(norm(shared.extractMalformedToolCalls(`Working.${open}<atem:invoke name="bash">`)), {
+    cleanedText: "Working.",
+    toolNames: ["bash"],
+  });
+  // Duplicate invokes collapse to one name.
+  assert.deepEqual(norm(shared.extractMalformedToolCalls(`${xml}${xml}`).toolNames), ["ctx_execute"]);
+
+  const mod = await loadTsModule(
+    "../client/malformed-tool-call.tsx",
+    {
+      "@getpaseo/plugin/client/ui": { ...uiStub, Markdown: "Markdown" },
+      "react-native": rnStub,
+      "../shared/malformed-tool-call": shared,
+    },
+    { jsxRuntime: elementJsxRuntime },
+  );
+  let transformer;
+  let renderer;
+  const cleanup = mod.contributeMalformedToolCall({
+    addTimelineTransformer(entry) {
+      transformer = entry;
+      return () => {};
+    },
+    addTimelineRenderer(entry) {
+      renderer = entry;
+      return () => {};
+    },
+  });
+  assert.equal(transformer.query.itemType, "assistant_message");
+  assert.equal(transformer.transform({ item: { type: "assistant_message", text: "ordinary reply" } }), undefined);
+
+  const transformed = transformer.transform({ item: { type: "assistant_message", text: `Done.\n\n${xml}` } });
+  assert.equal(transformed.items[0].type, "plugin");
+  assert.equal(transformed.items[0].kind, "malformed-tool-call");
+  assert.deepEqual(norm(transformed.items[0].data), { text: "Done.", toolNames: ["ctx_execute"] });
+  assert.equal(renderer.schema.safeParse(transformed.items[0].data).success, true);
+
+  const rendered = renderer.Component({
+    item: transformed.items[0],
+    theme: { colors: { foregroundMuted: "#aaaaaa", statusWarning: "#ffaa00" }, fontSize: { sm: 12 } },
+  });
+  const childTexts = findElements(rendered, (node) => typeof node.props?.children === "string").map(
+    (node) => node.props.children,
+  );
+  assert.ok(childTexts.includes("Done."));
+  assert.ok(childTexts.some((text) => text.includes("not executed") && text.includes("ctx_execute")));
+  cleanup();
+});
+
 test("server hooks inject Codex prompt only when capable, avoid timeline.append, prevent stale races, and clear metadata", async () => {
   const nextShared = await loadTsModule("../shared/next-prompt.ts");
   const summaryShared = await loadTsModule("../shared/turn-summary.ts");
