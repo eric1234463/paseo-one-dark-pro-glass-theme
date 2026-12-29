@@ -37,7 +37,7 @@ async function loadTsModule(relativePath, mocks = {}, options = {}) {
     if (request === "react/jsx-runtime") return jsxRuntime;
     throw new Error(`Unexpected import in ${relativePath}: ${request}`);
   };
-  vm.runInNewContext(outputText, { module, exports: module.exports, require, console });
+  vm.runInNewContext(outputText, { module, exports: module.exports, require, console: options.console ?? console });
   return module.exports;
 }
 
@@ -218,15 +218,24 @@ test("summarizeTurnEntries counts each failed call only once in failed after ded
   });
 });
 
-test("manifest requires Paseo >=0.21.6 while package.json and package-lock.json pin SDK 0.22.0", async () => {
+test("manifest splits daemon and app requirements and the package and lockfile pin SDK 0.23.0", async () => {
   const manifest = JSON.parse(await readFile(new URL("../paseo-plugin.json", import.meta.url), "utf8"));
   const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const lock = JSON.parse(await readFile(new URL("../package-lock.json", import.meta.url), "utf8"));
 
-  assert.equal(manifest.requirements?.paseo, ">=0.21.6");
-  assert.equal(pkg.devDependencies?.["@getpaseo/plugin"], "0.22.0");
-  assert.equal(lock.packages?.[""]?.devDependencies?.["@getpaseo/plugin"], "0.22.0");
-  assert.equal(lock.packages?.["node_modules/@getpaseo/plugin"]?.version, "0.22.0");
+  assert.equal(manifest.requirements?.paseo, ">=0.23.0");
+  assert.equal(manifest.requirements?.app, ">=0.21.6");
+  for (const [name, version] of Object.entries({
+    "@getpaseo/client": "0.23.0",
+    "@getpaseo/plugin": "0.23.0",
+    "@getpaseo/protocol": "0.23.0",
+    zod: "4.6.7",
+  })) {
+    assert.equal(pkg.devDependencies?.[name], version);
+    assert.equal(lock.packages?.[""]?.devDependencies?.[name], version);
+    assert.equal(lock.packages?.[`node_modules/${name}`]?.version, version);
+  }
+  assert.deepEqual(pkg.files, ["paseo-plugin.json", "index.client.tsx", "index.server.ts", "client/", "server/", "shared/"]);
 });
 
 test("compact mobile Next Prompt pill opens popover with full prompt, guards non-empty draft, inserts, and dismisses", async () => {
@@ -638,6 +647,110 @@ test("turn-summary guards older clients without addChatFooterItem", async () => 
   assert.deepEqual(events, ["register:turn-summary", "cleanup:turn-summary"]);
 });
 
+test("turn usage formats partial counters and skips missing or invalid metrics", async () => {
+  const { formatTurnUsageParts } = await loadTsModule("../shared/turn-summary.ts");
+  for (const usage of [
+    undefined,
+    null,
+    {},
+    { inputTokens: 0, outputTokens: 0, totalCostUsd: 0 },
+    { inputTokens: NaN, outputTokens: Infinity, contextWindowUsedTokens: -1, contextWindowMaxTokens: 100, totalCostUsd: -1 },
+    { inputTokens: -1, contextWindowUsedTokens: 5, contextWindowMaxTokens: 0, totalCostUsd: Infinity },
+    { contextWindowUsedTokens: Infinity, contextWindowMaxTokens: 100, totalCostUsd: NaN },
+    { contextWindowUsedTokens: 5, contextWindowMaxTokens: Infinity },
+  ]) {
+    assert.deepEqual(norm(formatTurnUsageParts(usage)), []);
+  }
+  for (const [usage, tokenText] of [
+    [{ inputTokens: 12_400, outputTokens: 1800 }, "12.4k in / 1.8k out"],
+    [{ inputTokens: 42, outputTokens: -1 }, "42 in"],
+    [{ inputTokens: NaN, outputTokens: 1000 }, "1k out"],
+    [{ inputTokens: 99_900, outputTokens: 0 }, "99.9k in / 0 out"],
+    [{ inputTokens: 120_500 }, "121k in"],
+    [{ outputTokens: 1_234_567 }, "1.23M out"],
+    [{ outputTokens: 2_000_000 }, "2M out"],
+  ]) {
+    assert.deepEqual(norm(formatTurnUsageParts(usage)), [{ key: "tokens", text: tokenText, tone: "muted" }]);
+  }
+  for (const [used, pct, tone] of [
+    [0, 0, "muted"],
+    [844, 84, "muted"],
+    [845, 85, "muted"],
+    [849, 85, "muted"],
+    [850, 85, "warning"],
+    [1050, 100, "warning"],
+  ]) {
+    assert.deepEqual(norm(formatTurnUsageParts({
+      contextWindowUsedTokens: used,
+      contextWindowMaxTokens: 1000,
+    })), [{ key: "context", text: `${pct}% ctx`, tone }]);
+  }
+  assert.deepEqual(norm(formatTurnUsageParts({ totalCostUsd: 0.002 })), [{ key: "cost", text: "<$0.01", tone: "muted" }]);
+  assert.deepEqual(norm(formatTurnUsageParts({ totalCostUsd: 0.184 })), [{ key: "cost", text: "$0.18", tone: "muted" }]);
+});
+
+test("turn footer appends and announces usage only for a visible summary with tool activity", async () => {
+  const shared = await loadTsModule("../shared/turn-summary.ts");
+  const summary = {
+    turnId: "t1", commands: 2, filesEdited: 0, filesRead: 0, searches: 0, fetches: 0, subAgents: 0, failed: 1,
+  };
+  const lastUsage = {
+    inputTokens: 12_400, outputTokens: 1800, contextWindowUsedTokens: 85, contextWindowMaxTokens: 100, totalCostUsd: 0.184,
+  };
+  const validMetadata = { [shared.turnSummaryMetadataKey]: summary };
+  let agent = { status: "idle", lastUsage, metadata: validMetadata };
+  const { contributeTurnSummary } = await loadTsModule(
+    "../client/turn-summary.tsx",
+    {
+      "../shared/turn-summary": shared,
+      "@getpaseo/plugin/client": { useAgent: (id, select) => {
+        assert.equal(id, "a1");
+        return select(agent);
+      } },
+      "@getpaseo/plugin/client/ui": uiStub,
+      "react-native": rnStub,
+    },
+    { jsxRuntime: elementJsxRuntime },
+  );
+  let Footer;
+  contributeTurnSummary({ addChatFooterItem: ({ Component }) => { Footer = Component; } });
+  const colors = { foregroundMuted: "#AAAAAA", statusWarning: "#FFAA00", statusDanger: "#FF0000" };
+  const render = () => Footer({ agentId: "a1", theme: { colors } });
+  const rendered = render();
+  assert.equal(rendered.props.accessibilityLabel,
+    "Latest turn: 2 commands, 1 failed, 12.4k input and 1.8k output tokens, 85% context used, $0.18");
+  const parts = findElements(rendered, ({ type, props }) => type === "Text" && props.children !== "·");
+  assert.deepEqual(parts.map(({ props }) => [props.children, props.style.color, props.style.fontWeight]), [
+    ["2 cmds", colors.foregroundMuted, "400"],
+    ["1 failed", colors.statusDanger, "600"],
+    ["12.4k in / 1.8k out", colors.foregroundMuted, "400"],
+    ["85% ctx", colors.statusWarning, "600"],
+    ["$0.18", colors.foregroundMuted, "400"],
+  ]);
+  agent = {
+    ...agent,
+    lastUsage: { contextWindowUsedTokens: 849, contextWindowMaxTokens: 1000 },
+  };
+  const [belowThreshold] = findElements(render(), ({ type, props }) => type === "Text" && props.children === "85% ctx");
+  assert.equal(belowThreshold.props.style.color, colors.foregroundMuted);
+  assert.equal(belowThreshold.props.style.fontWeight, "400");
+  for (const usage of [undefined, null, {}]) {
+    agent = { status: "idle", lastUsage: usage, metadata: validMetadata };
+    assert.equal(render().props.accessibilityLabel, "Latest turn: 2 commands, 1 failed");
+    const texts = findElements(render(), ({ type }) => type === "Text").map(({ props }) => props.children);
+    assert.deepEqual(texts, ["2 cmds", "·", "1 failed"]);
+  }
+  for (const [status, metadata] of [
+    ["idle", {}],
+    ["closed", { [shared.turnSummaryMetadataKey]: null }],
+    ["running", validMetadata],
+    ["idle", { [shared.turnSummaryMetadataKey]: { ...summary, commands: 0, failed: 0 } }],
+  ]) {
+    agent = { status, lastUsage, metadata };
+    assert.equal(render(), null);
+  }
+});
+
 test("agent-log keeps historical v1 schema compatibility and exposes explicit status and description", async () => {
   const mod = await loadTsModule("../client/agent-log.tsx", {
     "@getpaseo/plugin/client/ui": uiStub,
@@ -770,9 +883,16 @@ test("malformed-tool-call strips raw function_calls XML from assistant messages 
   assert.deepEqual(norm(transformed.items[0].data), { text: "Done.", toolNames: ["ctx_execute"] });
   assert.equal(renderer.schema.safeParse(transformed.items[0].data).success, true);
 
-  const rendered = renderer.Component({
+  const props = {
     item: transformed.items[0],
     theme: { colors: { foregroundMuted: "#aaaaaa", statusWarning: "#ffaa00" }, fontSize: { sm: 12 } },
+  };
+  const rendered = renderer.Component(props);
+  const markdown = (tree) => findElements(tree, ({ type }) => type === "Markdown")[0];
+  assert.equal(Object.hasOwn(markdown(rendered).props, "workspace"), false);
+  assert.deepEqual(norm(markdown(renderer.Component({ ...props, workspaceId: "workspace-1" })).props), {
+    workspace: "workspace-1",
+    children: "Done.",
   });
   const childTexts = findElements(rendered, (node) => typeof node.props?.children === "string").map(
     (node) => node.props.children,
@@ -1002,4 +1122,244 @@ test("server hooks inject Codex prompt only when capable, avoid timeline.append,
     "agent.turn.after",
     "agent.archive.after",
   ]);
+});
+
+async function createTurnStateFixture({ timeline, serviceAccount = false, console: consoleMock } = {}) {
+  const nextShared = await loadTsModule("../shared/next-prompt.ts");
+  const summaryShared = await loadTsModule("../shared/turn-summary.ts");
+  const { contributeTurnState } = await loadTsModule("../server/turn-state.ts", {
+    "../shared/next-prompt": nextShared,
+    "../shared/turn-summary": summaryShared,
+  }, { console: consoleMock });
+
+  const hooks = new Map();
+  const refs = [];
+  const writes = [];
+  const api = (account) => ({
+    agents: {
+      ref(id) {
+        refs.push({ account, id });
+        return {
+          timeline,
+          setMetadata: async (patch) => { writes.push(norm(patch)); },
+        };
+      },
+    },
+  });
+  contributeTurnState({
+    ...(serviceAccount ? { paseo: api("service") } : {}),
+    addHook(name, handler) {
+      hooks.set(name, handler);
+      return () => hooks.delete(name);
+    },
+  });
+
+  const caller = api("caller");
+  const agent = { id: "a1", provider: "codex", metadata: {} };
+  return {
+    writes,
+    refs,
+    summaryKey: summaryShared.turnSummaryMetadataKey,
+    promptKey: nextShared.nextPromptMetadataKey,
+    before: (metadata, signal) => hooks.get("agent.turn.before")(
+      { agent: { ...agent, metadata } },
+      { paseo: caller, signal },
+    ),
+    after: (signal, metadata = {}) => hooks.get("agent.turn.after")(
+      { agent: { ...agent, metadata }, turnId: "target", outcome: { kind: "completed" } },
+      { paseo: caller, signal },
+    ),
+  };
+}
+
+const toolEntry = (callId, type = "shell", status = "completed", turnId = "target") => ({
+  turnId,
+  item: { type: "tool_call", callId, status, detail: { type } },
+});
+
+const replyEntry = (prompt) => ({
+  turnId: "target",
+  item: { type: "assistant_message", text: `Done.\n\n**Next prompt:** ${prompt}` },
+});
+
+function pagedTimeline(pages, reads) {
+  return {
+    async *pages() {
+      for (const [index, entries] of pages.entries()) {
+        reads.push(index);
+        yield { entries, hasOlder: index < pages.length - 1 };
+      }
+    },
+    refetch: async () => assert.fail("refetch should only run without pages()"),
+  };
+}
+
+test("turn paging merges three pages chronologically and picks the latest tool status and Codex prompt", async () => {
+  const reads = [];
+  const fixture = await createTurnStateFixture({
+    timeline: pagedTimeline([
+      [toolEntry("shell"), replyEntry("Verify the build")],
+      [replyEntry("Ignore this older prompt"), toolEntry("edit", "edit", "running"), toolEntry("edit", "edit")],
+      [toolEntry("shell", "shell", "running"), toolEntry("search", "search")],
+    ], reads),
+  });
+  await fixture.after();
+  assert.deepEqual(reads, [0, 1, 2]);
+  assert.deepEqual(fixture.writes, [{
+    [fixture.summaryKey]: {
+      turnId: "target", commands: 1, filesEdited: 1, filesRead: 0, searches: 1, fetches: 0, subAgents: 0, failed: 0,
+    },
+    [fixture.promptKey]: { turnId: "target", prompt: "Verify the build" },
+  }]);
+});
+
+test("turn paging stops at the previous turn and handles a newer turn at the tail", async () => {
+  const prev = toolEntry("previous", "fetch", "completed", "previous");
+  const next = toolEntry("newer", "fetch", "completed", "next");
+  for (const { pages, expectedReads, commands } of [
+    { pages: [[prev, toolEntry("new")], [prev]], expectedReads: [0], commands: 1 },
+    {
+      pages: [[toolEntry("new"), next], [prev, toolEntry("old")], [prev]],
+      expectedReads: [0, 1],
+      commands: 2,
+    },
+    { pages: [[next], [toolEntry("old")]], expectedReads: [0], commands: 0 },
+  ]) {
+    const reads = [];
+    const fixture = await createTurnStateFixture({ timeline: pagedTimeline(pages, reads) });
+    await fixture.after();
+    assert.deepEqual(reads, expectedReads);
+    assert.equal(fixture.writes.length, commands ? 1 : 0);
+    if (commands) {
+      const summary = fixture.writes[0][fixture.summaryKey];
+      assert.equal(summary.commands, commands);
+      assert.equal(summary.fetches, 0);
+    }
+  }
+});
+
+test("a new turn invalidates an in-flight page walk before it can fetch more or write stale metadata", async () => {
+  let markPageRequested;
+  let finishPage;
+  const pageRequested = new Promise((resolve) => { markPageRequested = resolve; });
+  const pageResult = new Promise((resolve) => { finishPage = resolve; });
+  const signal = new AbortController().signal;
+  const reads = [];
+  const fixture = await createTurnStateFixture({
+    timeline: {
+      async *pages(options) {
+        assert.equal(options.wholeTurns, true);
+        assert.equal(options.signal, signal);
+        reads.push(0);
+        yield { entries: [toolEntry("new")], hasOlder: true };
+        reads.push(1);
+        markPageRequested();
+        await pageResult;
+        yield { entries: [toolEntry("old")], hasOlder: true };
+        reads.push(2);
+        yield { entries: [], hasOlder: false };
+      },
+    },
+  });
+  const pending = fixture.after(signal);
+  await Promise.race([pageRequested, pending.then(() => assert.fail("expected the second page request"))]);
+  await fixture.before({ [fixture.summaryKey]: { turnId: "previous" } }, signal);
+  finishPage();
+  await pending;
+  assert.deepEqual(reads, [0, 1]);
+  assert.deepEqual(fixture.writes, [{ [fixture.summaryKey]: null }]);
+});
+
+test("turn paging caps requests at ten and skips incomplete summaries", async () => {
+  for (const pageCount of [10, 11]) {
+    const reads = [];
+    const pages = Array.from({ length: pageCount }, (_, index) => [toolEntry(`tool-${index}`)]);
+    const fixture = await createTurnStateFixture({ timeline: pagedTimeline(pages, reads) });
+    await fixture.after();
+    assert.deepEqual(reads, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    if (pageCount === 10) {
+      assert.equal(fixture.writes.length, 1);
+      assert.equal(fixture.writes[0][fixture.summaryKey].commands, 10);
+    } else {
+      assert.deepEqual(fixture.writes, []);
+    }
+  }
+});
+
+test("capped turn paging retains a known latest Codex prompt and clears stale metadata", async () => {
+  for (const latestPrompt of ["Verify build", null]) {
+    const reads = [];
+    const pages = Array.from({ length: 11 }, (_, index) => [toolEntry(`tool-${index}`)]);
+    pages[0].push(latestPrompt
+      ? replyEntry(latestPrompt)
+      : { turnId: "target", item: { type: "assistant_message", text: "Done." } });
+    pages[1].push(replyEntry("Ignore this older prompt"));
+    const fixture = await createTurnStateFixture({ timeline: pagedTimeline(pages, reads) });
+    await fixture.after(undefined, {
+      [fixture.summaryKey]: { turnId: "previous" },
+      [fixture.promptKey]: { turnId: "previous", prompt: "Stale prompt" },
+    });
+    assert.deepEqual(reads, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(fixture.writes, [{
+      [fixture.summaryKey]: null,
+      [fixture.promptKey]: latestPrompt ? { turnId: "target", prompt: latestPrompt } : null,
+    }]);
+  }
+});
+
+test("paging aborts and transient errors discard partial results and warn at most once", async () => {
+  const warnings = [];
+  const abortController = new AbortController();
+  let requests = 0;
+  let failure = Object.assign(new Error("Request aborted"), { name: "AbortError" });
+  const fixture = await createTurnStateFixture({
+    console: { warn: (...args) => warnings.push(args.join(" ")) },
+    timeline: {
+      async *pages() {
+        requests += 1;
+        yield { entries: [toolEntry("first")], hasOlder: true };
+        throw failure;
+      },
+    },
+  });
+  abortController.abort();
+  await fixture.after(abortController.signal);
+  await fixture.before({ [fixture.summaryKey]: { turnId: "prior" } }, abortController.signal);
+  assert.deepEqual(fixture.refs, []);
+  assert.equal(requests, 0);
+
+  await assert.doesNotReject(() => fixture.after());
+  assert.deepEqual(warnings, []);
+
+  failure = new Error("Timeline changed while paging history; restart from the beginning.");
+  await assert.doesNotReject(() => fixture.after());
+  await assert.doesNotReject(() => fixture.after());
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Timeline changed while paging history/);
+  assert.equal(requests, 3);
+  assert.deepEqual(fixture.writes, []);
+});
+
+test("turn hooks prefer the service account and fall back to caller and refetch on older hosts", async () => {
+  for (const serviceAccount of [true, false]) {
+    let refetches = 0;
+    const fixture = await createTurnStateFixture({
+      serviceAccount,
+      timeline: {
+        async refetch(options) {
+          refetches += 1;
+          assert.deepEqual(norm(options), { direction: "tail", limit: 1, wholeTurns: true });
+          return { entries: [toolEntry("shell")] };
+        },
+      },
+    });
+    await fixture.before({ [fixture.summaryKey]: { turnId: "prior" } });
+    assert.deepEqual(fixture.writes, [{ [fixture.summaryKey]: null }]);
+    await fixture.after();
+    assert.equal(refetches, 1);
+    assert.equal(fixture.writes.length, 2);
+    assert.equal(fixture.writes[1][fixture.summaryKey].commands, 1);
+    const preferredRef = { account: serviceAccount ? "service" : "caller", id: "a1" };
+    assert.deepEqual(fixture.refs, [preferredRef, preferredRef, preferredRef]);
+  }
 });

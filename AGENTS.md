@@ -2,7 +2,9 @@
 
 ## Project Structure & Module Organization
 
-This is a client-only Paseo plugin. `index.client.tsx` exports `contribute`, registers the eight-color dark palette with `client.addTheme`, and returns the cleanup callback from `client/tool-line.tsx`, which collapses tool calls (except plans) into one expandable timeline line. There is no server entry point, application shell, test directory, or asset directory.
+`index.client.tsx` registers the **T3 Soft** dark theme and four chat features in `client/`: **Agent log** rows, the **Malformed tool call** renderer, the **Codex Next Prompt** pill, and the **Latest turn summary** footer. Paseo manages native tool-call collapsing through its Chat display setting.
+
+`index.server.ts` registers the hooks in `server/` that configure Codex prompts and maintain turn metadata. `shared/` contains schemas, parsers, and formatters used by the entry points. `tests/` contains Node.js test runner suites for plugin registration and chat behavior.
 
 `paseo-plugin.json` defines the plugin ID and runtime compatibility. `package.json` and `package-lock.json` define development dependencies; `tsconfig.json` enables strict TypeScript checking. `README.md` documents installation, attribution, and theme limitations.
 
@@ -13,13 +15,13 @@ This is a client-only Paseo plugin. `index.client.tsx` exports `contribute`, reg
 - `npm test`: run the Node.js test runner suites in `tests/`.
 - `paseo plugin install "$PWD"`: install this repository into Paseo using its absolute path.
 
-There are no build, development-server, or lint scripts. Enable plugins on the target daemon, then select **One Dark Pro Glass** under Settings → Appearance. Check `requirements.paseo` in the manifest for runtime compatibility; the SDK version used for typechecking is pinned separately.
+Enable plugins on the target daemon, then select **T3 Soft** under Settings → Appearance. The manifest's `requirements.paseo` sets the daemon minimum (`>=0.23.0`) and `requirements.app` sets the app minimum (`>=0.21.6`). The development SDK is pinned to `0.23.0`.
 
 ## Coding Style & Naming Conventions
 
 Match the existing two-space indentation, double quotes, semicolons, and trailing commas in TypeScript. Use type-only imports for types. Keep JSON formatted with two-space indentation. No formatter or linter is configured.
 
-Preserve the existing plugin and theme IDs. Use the SDK's existing palette keys and uppercase six-digit hex colors. Keep changes focused on theme registration, palette values and the tool-line timeline renderer; avoid introducing helpers or dependencies for simple color edits.
+Preserve the existing plugin and theme IDs. Use the SDK's existing palette keys and uppercase six-digit hex colors. Use React Native primitives for components in `client/`. Avoid introducing helpers or dependencies for simple color edits.
 
 ## Testing Guidelines
 

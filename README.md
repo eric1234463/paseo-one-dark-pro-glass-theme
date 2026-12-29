@@ -36,11 +36,18 @@ permission prompts. Paseo owns the display setting and remembers the choice
 for the client. **Collapse turns** also folds interim messages after a turn
 ends, and **Full** shows each tool call separately.
 
+## Latest turn summary
+
 After a completed interactive turn with tool activity, a compact footer row
 (`client/turn-summary.tsx`) summarizes real counts from that turn only (such as
 commands, unique files edited or read, searches, fetches, sub-agents, and
 failed calls). Turns with no recorded tool activity, running turns, and stale
-entries are hidden.
+entries are hidden. On Paseo app versions newer than 0.22.4, the footer can
+also show input and output tokens, context window usage, and estimated USD
+cost when the agent's `lastUsage` provides those values. Context usage at
+85% or higher is highlighted.
+
+## Codex Next Prompt
 
 When a Codex reply ends with `**Next prompt:** <prompt>`, a compact composer
 pill (`client/next-prompt.tsx`) appears above that agent's composer using
@@ -64,12 +71,14 @@ Paseo's native Diff tab is unchanged.
 ## Install
 
 ```bash
+npm ci
 npm run typecheck
-paseo plugin install /Users/eric/personal-project/paseo-one-dark-pro-glass-theme
+paseo plugin install "$PWD"
 ```
 
-Requires Paseo daemon and client 0.21.6 or later. Developed against Paseo
-Plugin SDK 0.22.0 (`@getpaseo/plugin`). Newer client APIs
+Run these commands from the repository root. The plugin requires a Paseo daemon
+`>=0.23.0` and a Paseo app `>=0.21.6`. The development SDK
+(`@getpaseo/plugin`) is pinned to `0.23.0`. Newer client APIs
 (`addComposerPillItem`, `addChatFooterItem`, `addAction`, `addKeybinding`) are
 also guarded at runtime for graceful degradation. Then pick **T3 Soft** under
 Settings → Appearance. Requires **Enable plugins** on the target daemon.

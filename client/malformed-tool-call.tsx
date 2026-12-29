@@ -15,7 +15,7 @@ const schema = z.object({
 // XML: the surrounding prose (rendered as Markdown, as Paseo would render
 // the original message) plus one muted line naming the calls that were
 // emitted as text instead of native tool calls and therefore not executed.
-function MalformedToolCall({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema>>) {
+function MalformedToolCall({ item, theme, workspaceId }: PluginTimelineItemProps<z.infer<typeof schema>>) {
   const { text, toolNames } = item.data;
   const colors = theme.colors;
   const smallFontSize = theme.fontSize?.sm ?? 12;
@@ -23,7 +23,7 @@ function MalformedToolCall({ item, theme }: PluginTimelineItemProps<z.infer<type
 
   return (
     <View style={{ gap: 4 }}>
-      {text ? <Markdown>{text}</Markdown> : null}
+      {text ? <Markdown {...(workspaceId === undefined ? {} : { workspace: workspaceId })}>{text}</Markdown> : null}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         <Icon name="CircleAlert" size={12} color={colors.statusWarning} />
         <Text style={{ fontSize: smallFontSize, color: colors.foregroundMuted }}>

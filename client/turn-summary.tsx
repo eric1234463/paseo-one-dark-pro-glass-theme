@@ -1,13 +1,11 @@
-import {
-  type PluginChatFooterItemProps,
-  type PluginClientContext,
-  useAgent,
-} from "@getpaseo/plugin/client";
+import type { PluginChatFooterItemProps, PluginClientContext } from "@getpaseo/plugin/client";
+import { useAgent } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import {
   formatTurnSummaryAccessibilityLabel,
   formatTurnSummaryParts,
+  formatTurnUsageParts,
   isTurnSummaryVisibleStatus,
   turnSummaryMetadataKey,
   turnSummaryMetadataSchema,
@@ -17,6 +15,7 @@ function TurnSummaryFooter({ agentId, theme }: PluginChatFooterItemProps) {
   const agentState = useAgent(agentId, (agent) => ({
     status: agent.status,
     rawSummary: agent.metadata?.[turnSummaryMetadataKey],
+    lastUsage: agent.lastUsage,
   }));
   if (!agentState || !isTurnSummaryVisibleStatus(agentState.status)) return null;
 
@@ -25,8 +24,14 @@ function TurnSummaryFooter({ agentId, theme }: PluginChatFooterItemProps) {
 
   const parts = formatTurnSummaryParts(parsed.data);
   if (parts.length === 0) return null;
+  parts.push(...formatTurnUsageParts(agentState.lastUsage));
 
   const colors = theme.colors;
+  const partColors = {
+    muted: colors.foregroundMuted,
+    warning: colors.statusWarning,
+    danger: colors.statusDanger,
+  };
   const hasFailed = parsed.data.failed > 0;
   const fontSize = theme.fontSize?.sm ?? 12;
 
@@ -34,7 +39,7 @@ function TurnSummaryFooter({ agentId, theme }: PluginChatFooterItemProps) {
     <View
       accessible
       accessibilityRole="text"
-      accessibilityLabel={formatTurnSummaryAccessibilityLabel(parsed.data)}
+      accessibilityLabel={formatTurnSummaryAccessibilityLabel(parsed.data, agentState.lastUsage)}
       style={{
         flexDirection: "row",
         flexWrap: "wrap",
@@ -62,9 +67,9 @@ function TurnSummaryFooter({ agentId, theme }: PluginChatFooterItemProps) {
           <Text
             style={{
               fontSize,
-              fontWeight: part.tone === "danger" ? "600" : "400",
+              fontWeight: part.tone === "muted" ? "400" : "600",
               fontVariant: ["tabular-nums"],
-              color: part.tone === "danger" ? colors.statusDanger : colors.foregroundMuted,
+              color: partColors[part.tone],
             }}
           >
             {part.text}
