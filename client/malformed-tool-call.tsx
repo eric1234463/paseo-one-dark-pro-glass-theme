@@ -1,6 +1,7 @@
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { useComposers } from "@getpaseo/plugin/client";
 import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
 import { extractMalformedToolCalls } from "../shared/malformed-tool-call";
 
@@ -15,11 +16,21 @@ const schema = z.object({
 // XML: the surrounding prose (rendered as Markdown, as Paseo would render
 // the original message) plus a warning naming the calls that were
 // emitted as text instead of native tool calls and therefore not executed.
-function MalformedToolCall({ item, theme, workspaceId }: PluginTimelineItemProps<z.infer<typeof schema>>) {
+function MalformedToolCall({ agentId, item, theme, workspaceId }: PluginTimelineItemProps<z.infer<typeof schema>>) {
   const { text, toolNames } = item.data;
+  const composers = typeof useComposers === "function" ? useComposers({ agentId }) : [];
+  const composer = composers[0] ?? null;
+  const draftEmpty = composer !== null && composer.prompt.length === 0;
   const colors = theme.colors;
   const smallFontSize = theme.fontSize?.sm ?? 12;
   const label = toolNames.length > 0 ? toolNames.join(", ") : "unknown tool";
+
+  const handleDraftRetry = () => {
+    if (!composer || composer.prompt.length > 0) return;
+    const prompt = `Please retry the tool call (${label}) using a native tool call.`;
+    composer.setPrompt(prompt);
+    void Promise.resolve(composer.focus({ selection: { start: prompt.length, end: prompt.length } })).catch(() => {});
+  };
 
   return (
     <View style={{ gap: 4 }}>
@@ -30,6 +41,7 @@ function MalformedToolCall({ item, theme, workspaceId }: PluginTimelineItemProps
         gap: 8,
         backgroundColor: colors.surface1,
         borderColor: colors.border,
+        borderLeftColor: colors.statusWarning,
         borderWidth: 1,
         borderRadius: 8,
         paddingHorizontal: 10,
@@ -46,6 +58,27 @@ function MalformedToolCall({ item, theme, workspaceId }: PluginTimelineItemProps
             {`The model printed the tool call (${label}) as text. Ask the agent to retry if needed.`}
           </Text>
         </View>
+        {draftEmpty ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Draft retry prompt for ${label}`}
+            hitSlop={6}
+            onPress={handleDraftRetry}
+            style={({ pressed }) => ({
+              flexShrink: 0,
+              paddingHorizontal: 8,
+              paddingVertical: 4,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: pressed ? colors.surface2 : colors.surface0,
+            })}
+          >
+            <Text style={{ fontSize: smallFontSize, fontWeight: "500", color: colors.foreground }}>
+              Draft retry
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );

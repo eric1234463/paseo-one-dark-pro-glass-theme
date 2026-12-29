@@ -453,14 +453,15 @@ export function contributeNextPrompt(client: PluginClientContext) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="View full next prompt suggestion"
+          hitSlop={8}
           onPress={() => openPopover(NextPromptPopover)}
           style={({ pressed }) => ({
-            width: 44,
-            height: 44,
+            width: 28,
+            height: 28,
             flexShrink: 0,
             justifyContent: "center",
             alignItems: "center",
-            borderRadius: 8,
+            borderRadius: 6,
             backgroundColor: pressed ? colors.surface2 : "transparent",
           })}
         >
@@ -469,14 +470,15 @@ export function contributeNextPrompt(client: PluginClientContext) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Dismiss next prompt suggestion"
+          hitSlop={8}
           onPress={dismiss}
           style={({ pressed }) => ({
-            width: 44,
-            height: 44,
+            width: 28,
+            height: 28,
             flexShrink: 0,
             justifyContent: "center",
             alignItems: "center",
-            borderRadius: 8,
+            borderRadius: 6,
             backgroundColor: pressed ? colors.surface2 : "transparent",
           })}
         >

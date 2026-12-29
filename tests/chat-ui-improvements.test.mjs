@@ -142,6 +142,11 @@ test("summarizeTurnEntries computes truthful deduplicated counts and hides empty
     fetches: 1,
     subAgents: 1,
     failed: 2,
+    failures: [
+      { tool: "Shell" },
+      { tool: "Edit", target: "b.ts" },
+    ],
+    editedFilePaths: ["a.ts"],
   });
   assert.deepEqual(
     norm(summaryMod.formatTurnSummaryParts(summary).map((p) => `${p.text}:${p.tone}`)),
@@ -191,6 +196,13 @@ test("summarizeTurnEntries counts each failed call only once in failed after ded
     fetches: 0,
     subAgents: 0,
     failed: 7,
+    failures: [
+      { tool: "Shell" },
+      { tool: "Edit", target: "a.ts" },
+      { tool: "Write", target: "b.ts" },
+      { tool: "Read", target: "c.ts" },
+      { tool: "Search" },
+    ],
   });
   assert.deepEqual(
     norm(summaryMod.formatTurnSummaryParts(failedOnly).map((p) => `${p.text}:${p.tone}`)),
@@ -218,6 +230,81 @@ test("summarizeTurnEntries counts each failed call only once in failed after ded
     fetches: 0,
     subAgents: 0,
     failed: 2,
+    failures: [
+      { tool: "Read", target: "bad.ts" },
+      { tool: "Search" },
+    ],
+  });
+});
+
+test("summarizeTurnEntries captures bounded failure context, exit codes, and fallback reasons", async () => {
+  const summaryMod = await loadTsModule("../shared/turn-summary.ts");
+  const longOutput = `${"ok line\n".repeat(60)}ERR: missing fixture`;
+  const summary = summaryMod.summarizeTurnEntries([
+    {
+      turnId: "t-err",
+      item: {
+        type: "tool_call",
+        callId: "c1",
+        status: "failed",
+        error: null,
+        detail: { type: "shell", command: "npm test\n  --watch=false", exitCode: 1, output: longOutput },
+      },
+    },
+    {
+      turnId: "t-err",
+      item: {
+        type: "tool_call",
+        callId: "c2",
+        status: "failed",
+        error: { message: "ENOENT: no such file" },
+        detail: { type: "edit", filePath: "/repo/src/missing.ts" },
+      },
+    },
+    {
+      turnId: "t-err",
+      item: {
+        type: "tool_call",
+        callId: "c3",
+        status: "failed",
+        error: null,
+        detail: { type: "fetch", url: "https://example.test/api", code: 503, codeText: "Service Unavailable" },
+      },
+    },
+    {
+      turnId: "t-err",
+      item: {
+        type: "tool_call",
+        callId: "c4",
+        name: "custom_mcp",
+        mcp: { server: "dash", tool: "pg_query" },
+        status: "failed",
+        error: "permission denied",
+        detail: { type: "unknown" },
+      },
+    },
+  ], "t-err");
+
+  assert.equal(summary.failed, 4);
+  assert.deepEqual(norm(summary.failures[0]), {
+    tool: "Shell",
+    target: "npm test --watch=false",
+    exitCode: 1,
+    reason: `…${longOutput.slice(-299).trimStart()}`,
+  });
+  assert.deepEqual(norm(summary.failures[1]), {
+    tool: "Edit",
+    target: "/repo/src/missing.ts",
+    reason: "ENOENT: no such file",
+  });
+  assert.deepEqual(norm(summary.failures[2]), {
+    tool: "Fetch",
+    target: "https://example.test/api",
+    reason: "HTTP 503 Service Unavailable",
+  });
+  assert.deepEqual(norm(summary.failures[3]), {
+    tool: "dash.pg_query",
+    reason: "permission denied",
   });
 });
 
@@ -788,7 +875,7 @@ test("turn usage formats partial counters and skips missing or invalid metrics",
     assert.deepEqual(norm(formatTurnUsageParts({
       contextWindowUsedTokens: used,
       contextWindowMaxTokens: 1000,
-    })), [{ key: "context", text: `Context ${pct}%`, tone }]);
+    })), [{ key: "context", text: `Context ${pct}%`, tone, contextPercent: pct }]);
   }
   assert.deepEqual(norm(formatTurnUsageParts({ totalCostUsd: 0.002 })), [{ key: "cost", text: "<$0.01", tone: "muted" }]);
   assert.deepEqual(norm(formatTurnUsageParts({ totalCostUsd: 0.184 })), [{ key: "cost", text: "$0.18", tone: "muted" }]);
@@ -804,27 +891,52 @@ test("turn footer appends and announces usage only for a visible summary with to
   };
   const validMetadata = { [shared.turnSummaryMetadataKey]: summary };
   let agent = { status: "idle", lastUsage, metadata: validMetadata };
+  let currentComposer = null;
+  const copiedTexts = [];
+  const stateSlots = [null, null];
+  let slotCursor = 0;
   const { contributeTurnSummary } = await loadTsModule(
     "../client/turn-summary.tsx",
     {
       "../shared/turn-summary": shared,
-      "@getpaseo/plugin/client": { useAgent: (id, select) => {
-        assert.equal(id, "a1");
-        return select(agent);
-      } },
-      "@getpaseo/plugin/client/ui": uiStub,
+      "@getpaseo/plugin/client": {
+        useAgent: (id, select) => {
+          assert.equal(id, "a1");
+          return select(agent);
+        },
+        useComposers: () => (currentComposer ? [currentComposer] : []),
+      },
+      "@getpaseo/plugin/client/ui": {
+        ...uiStub,
+        copyText: async (text) => { copiedTexts.push(text); },
+      },
       "react-native": rnStub,
+      react: {
+        useState: (initial) => {
+          const idx = slotCursor++;
+          if (stateSlots[idx] === undefined) stateSlots[idx] = initial;
+          return [stateSlots[idx], (update) => {
+            stateSlots[idx] = typeof update === "function" ? update(stateSlots[idx]) : update;
+          }];
+        },
+        useEffect: () => {},
+      },
     },
     { jsxRuntime: elementJsxRuntime },
   );
   let Footer;
   contributeTurnSummary({ addChatFooterItem: ({ Component }) => { Footer = Component; } });
-  const colors = { foregroundMuted: "#AAAAAA", statusWarning: "#FFAA00", statusDanger: "#FF0000", border: "#303030" };
-  const render = () => Footer({ agentId: "a1", theme: { colors } });
+  const colors = { accent: "#51A2FF", foreground: "#F5F5F5", foregroundMuted: "#AAAAAA", statusWarning: "#FFAA00", statusDanger: "#FF0000", border: "#303030", surface0: "#141414", surface1: "#1D1D1D", surface2: "#222222" };
+  const render = () => {
+    slotCursor = 0;
+    return Footer({ agentId: "a1", theme: { colors } });
+  };
   const rendered = render();
   assert.equal(rendered.props.accessibilityLabel,
     "Latest turn: 1 failed tool call, 2 commands, 12.4k input and 1.8k output tokens, 85% context used, $0.18");
-  const [activity, usage] = rendered.props.children;
+  const [activity, failuresDrawer, editsDrawer, usage] = rendered.props.children;
+  assert.equal(failuresDrawer, null);
+  assert.equal(editsDrawer, null);
   const textNodes = (tree) => findElements(tree, ({ type }) => type === "Text");
   const icons = (tree) => findElements(tree, ({ type }) => type === "Icon").map(({ props }) => props.name);
   const activityParts = textNodes(activity);
@@ -833,7 +945,87 @@ test("turn footer appends and announces usage only for a visible summary with to
   assert.equal(rendered.props.style.borderLeftColor, colors.statusDanger);
   assert.deepEqual(icons(activity), ["CircleAlert"]);
   assert.deepEqual(textNodes(usage).map(({ props }) => props.children), ["12.4k in / 1.8k out tokens", "Context 85%", "$0.18"]);
-  assert.equal(usage.props.style[1].borderTopWidth, 1);
+  assert.equal(usage.props.style.borderTopWidth, 1);
+
+  // When failures details and edited files are present, both pills are expandable and failures expose Copy + Draft fix.
+  const draftedPrompts = [];
+  currentComposer = {
+    prompt: "",
+    setPrompt: (value) => { draftedPrompts.push(value); },
+    focus: () => {},
+  };
+  agent = {
+    status: "idle",
+    lastUsage,
+    metadata: {
+      [shared.turnSummaryMetadataKey]: {
+        ...summary,
+        filesEdited: 2,
+        editedFilePaths: ["src/a.ts"],
+        failed: 2,
+        failures: [{ tool: "Shell", target: "npm test", exitCode: 1, reason: "AssertionError: expected 2" }],
+      },
+    },
+  };
+  const expandableTree = render();
+  assert.equal(expandableTree.props.accessible, false);
+  const [failButton, editsButton] = findElements(expandableTree, ({ type }) => type === "Pressable");
+  assert.ok(failButton && editsButton);
+  assert.equal(failButton.props.accessibilityRole, "button");
+  assert.deepEqual(norm(failButton.props.accessibilityState), { expanded: false });
+  assert.deepEqual(icons(failButton), ["CircleAlert", "ChevronRight"]);
+
+  failButton.props.onPress();
+  const expandedTree = render();
+  const expandedFailButton = findElements(expandedTree, ({ type }) => type === "Pressable")[0];
+  assert.deepEqual(norm(expandedFailButton.props.accessibilityState), { expanded: true });
+  assert.deepEqual(icons(expandedFailButton), ["CircleAlert", "ChevronDown"]);
+  const drawerButtons = findElements(expandedTree.props.children[1], ({ type }) => type === "Pressable");
+  assert.deepEqual(drawerButtons.map((b) => textNodes(b)[0].props.children), ["Copy", "Draft fix"]);
+  await drawerButtons[0].props.onPress();
+  assert.deepEqual(copiedTexts, ["Shell (exit 1)\nnpm test\nAssertionError: expected 2"]);
+  drawerButtons[1].props.onPress();
+  assert.deepEqual(draftedPrompts, ["Please investigate and fix the failed Shell (npm test) call. Error: AssertionError: expected 2"]);
+  const expandedTexts = textNodes(expandedTree.props.children[1]).map(({ props }) => props.children);
+  assert.deepEqual(expandedTexts, [
+    "Shell",
+    "exit 1",
+    "Copy",
+    "Draft fix",
+    "npm test",
+    "AssertionError: expected 2",
+    "+1 more failed call in timeline",
+  ]);
+
+  // Toggling edited files switches to the edits drawer.
+  editsButton.props.onPress();
+  const editsTree = render();
+  assert.equal(editsTree.props.children[1], null);
+  assert.deepEqual(textNodes(editsTree.props.children[2]).map(({ props }) => props.children), [
+    "src/a.ts",
+    "+1 more edited file",
+  ]);
+
+  // Advancing to a new turn automatically collapses the drawer without stale state.
+  agent = {
+    status: "idle",
+    lastUsage,
+    metadata: {
+      [shared.turnSummaryMetadataKey]: {
+        ...summary,
+        turnId: "t2",
+        failed: 1,
+        failures: [{ tool: "Edit", target: "src/app.ts", reason: "Target not found" }],
+      },
+    },
+  };
+  const nextTurnTree = render();
+  assert.equal(nextTurnTree.props.children[1], null);
+  assert.equal(nextTurnTree.props.children[2], null);
+  assert.deepEqual(
+    norm(findElements(nextTurnTree, ({ type }) => type === "Pressable")[0].props.accessibilityState),
+    { expanded: false },
+  );
 
   const noFailureMetadata = { [shared.turnSummaryMetadataKey]: { ...summary, failed: 0 } };
   for (const [context, color, expectedIcons] of [
@@ -856,7 +1048,7 @@ test("turn footer appends and announces usage only for a visible summary with to
     agent = { status: "idle", lastUsage: usage, metadata: noFailureMetadata };
     const tree = render();
     assert.equal(tree.props.accessibilityLabel, "Latest turn: 2 commands");
-    assert.equal(tree.props.children[1], null);
+    assert.equal(tree.props.children[3], null);
     assert.deepEqual(textNodes(tree).map(({ props }) => props.children), ["Last turn", "2 cmds"]);
   }
   for (const [status, metadata] of [
@@ -871,11 +1063,25 @@ test("turn footer appends and announces usage only for a visible summary with to
 });
 
 test("agent-log renders historical rows and shows the failure reason before the scrollable log", async () => {
-  let expanded = false;
+  const slots = [false, false];
+  let cursor = 0;
+  const copiedLogs = [];
   const mod = await loadTsModule("../client/agent-log.tsx", {
-    "@getpaseo/plugin/client/ui": uiStub,
+    "@getpaseo/plugin/client/ui": {
+      ...uiStub,
+      copyText: async (text) => { copiedLogs.push(text); },
+    },
     "react-native": rnStub,
-    react: { useState: () => [expanded, (update) => { expanded = update(expanded); }] },
+    react: {
+      useState: (initial) => {
+        const idx = cursor++;
+        if (slots[idx] === undefined) slots[idx] = initial;
+        return [slots[idx], (update) => {
+          slots[idx] = typeof update === "function" ? update(slots[idx]) : update;
+        }];
+      },
+      useEffect: () => {},
+    },
   }, { jsxRuntime: elementJsxRuntime });
   let transformer;
   let renderer;
@@ -927,14 +1133,17 @@ test("agent-log renders historical rows and shows the failure reason before the 
   assert.equal(renderer.schema.safeParse(transformed.items[0].data).success, true);
 
   const colors = { statusDanger: "#EF4444", statusSuccess: "#22C55E", border: "#303030" };
-  const render = (data) => renderer.Component({ item: { data }, theme: { colors } });
+  const render = (data) => {
+    cursor = 0;
+    return renderer.Component({ item: { data }, theme: { colors } });
+  };
   const text = (tree) => findElements(tree, ({ type }) => type === "Text").map(({ props }) => props.children);
   const historical = renderer.schema.parse({ description: "", failed: false, log: "line 1\r\nline 2\r\n" });
-  assert.deepEqual(text(render(historical)), ["Agent log", "2 lines", "Completed"]);
+  assert.deepEqual(text(render(historical)), ["Agent log · 2 lines", "Completed"]);
 
   const failedData = transformed.items[0].data;
   const collapsed = render(failedData);
-  assert.deepEqual(text(collapsed), ["Agent log · explore", "1 line", "Audit routes", "Failed"]);
+  assert.deepEqual(text(collapsed), ["Agent log · explore · 1 line", "Audit routes", "Failed"]);
   const [header] = findElements(collapsed, ({ type }) => type === "Pressable");
   assert.equal(header.props.style({ pressed: false }).borderColor, colors.statusDanger);
   const badge = header.props.children.at(-1);
@@ -942,9 +1151,13 @@ test("agent-log renders historical rows and shows the failure reason before the 
   assert.equal(badge.props.children[0].props.name, "CircleAlert");
   header.props.onPress();
   const expandedTree = render(failedData);
-  const [callout, scrollView] = expandedTree.props.children[1].props.children;
+  const [callout, copyRow, scrollView] = expandedTree.props.children[1].props.children;
   assert.deepEqual(text(callout), ["Failure reason", "boom"]);
   assert.equal(callout.props.style.borderColor, colors.statusDanger);
+  const [copyButton] = findElements(copyRow, ({ type }) => type === "Pressable");
+  assert.equal(text(copyButton)[0], "Copy log");
+  await copyButton.props.onPress();
+  assert.deepEqual(copiedLogs, ["step 1"]);
   assert.equal(scrollView.type, "ScrollView");
   assert.equal(scrollView.props.style.maxHeight, 240);
   assert.deepEqual(text(scrollView), ["step 1"]);
@@ -998,9 +1211,16 @@ test("malformed-tool-call strips raw function_calls XML from assistant messages 
   // Duplicate invokes collapse to one name.
   assert.deepEqual(norm(shared.extractMalformedToolCalls(`${xml}${xml}`).toolNames), ["ctx_execute"]);
 
+  const retryPrompts = [];
+  let retryComposer = {
+    prompt: "",
+    setPrompt: (value) => { retryPrompts.push(value); },
+    focus: () => {},
+  };
   const mod = await loadTsModule(
     "../client/malformed-tool-call.tsx",
     {
+      "@getpaseo/plugin/client": { useComposers: () => (retryComposer ? [retryComposer] : []) },
       "@getpaseo/plugin/client/ui": { ...uiStub, Markdown: "Markdown" },
       "react-native": rnStub,
       "../shared/malformed-tool-call": shared,
@@ -1053,11 +1273,20 @@ test("malformed-tool-call strips raw function_calls XML from assistant messages 
     const notice = tree.props.children[1];
     assert.equal(notice.props.style.alignItems, "flex-start");
     assert.equal(notice.props.style.borderRadius, 8);
-    const [icon, textContainer] = notice.props.children;
+    const [icon, textContainer, retryButton] = notice.props.children;
     assert.equal(icon.props.children.props.name, "CircleAlert");
     assert.equal(textContainer.props.style.flex, 1);
     assert.equal(textContainer.props.style.minWidth, 0);
+    assert.equal(retryButton.type, "Pressable");
+    retryButton.props.onPress();
   }
+  assert.deepEqual(retryPrompts, [
+    "Please retry the tool call (ctx_execute) using a native tool call.",
+    "Please retry the tool call (ctx_execute, another_long_tool_name) using a native tool call.",
+    "Please retry the tool call (unknown tool) using a native tool call.",
+  ]);
+  retryComposer = { prompt: "existing draft", setPrompt: () => { throw new Error("must not overwrite"); }, focus: () => {} };
+  assert.equal(findElements(renderer.Component(props), ({ type }) => type === "Pressable").length, 0);
   cleanup();
 });
 
@@ -1179,6 +1408,7 @@ test("server hooks inject Codex prompt only when capable, avoid timeline.append,
         fetches: 0,
         subAgents: 0,
         failed: 0,
+        editedFilePaths: ["x.ts"],
       },
     },
   }]);

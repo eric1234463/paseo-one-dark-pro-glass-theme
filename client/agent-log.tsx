@@ -1,6 +1,6 @@
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { copyText, Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { z } from "zod";
 
@@ -33,7 +33,25 @@ function resolveStatusMeta(status: AgentLogStatus, colors: PluginTimelineItemPro
 
 function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema>>) {
   const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
   const { description, log, error, failed, subAgentType } = item.data;
+
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timeout);
+  }, [copied]);
+
+  const handleCopyLog = async () => {
+    if (typeof copyText !== "function") return;
+    try {
+      await copyText(log);
+      setCopied(true);
+    } catch {
+      // Ignore clipboard failures in timeline log actions.
+    }
+  };
+
   const trimmedDescription = description.trim();
   const trimmedType = subAgentType?.trim() ?? "";
   const status: AgentLogStatus = item.data.status ?? (failed ? "failed" : "completed");
@@ -43,6 +61,7 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
   const lineCount = log.replace(/(?:\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/).length;
   const logDetails = `${lineCount} ${lineCount === 1 ? "line" : "lines"}`;
   const heading = trimmedType ? `Agent log · ${trimmedType}` : "Agent log";
+  const metadataLine = `${heading} · ${logDetails}`;
   const accessibilityLabel = trimmedDescription
     ? `${heading}, ${statusMeta.label}, ${trimmedDescription}, ${logDetails}`
     : `${heading}, ${statusMeta.label}, ${logDetails}`;
@@ -63,10 +82,11 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
           alignItems: "flex-start",
           gap: 8,
           minHeight: 44,
-          paddingHorizontal: 8,
+          paddingHorizontal: 10,
           paddingVertical: 8,
           borderWidth: 1,
           borderColor,
+          borderLeftColor: statusMeta.color,
           borderTopLeftRadius: 8,
           borderTopRightRadius: 8,
           borderBottomLeftRadius: expanded ? 0 : 8,
@@ -79,10 +99,7 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
           <Text style={{ fontSize: smallFontSize, fontWeight: "500", color: colors.foregroundMuted }}>
-            {heading}
-          </Text>
-          <Text style={{ fontSize: smallFontSize, color: colors.foregroundMuted }}>
-            {logDetails}
+            {metadataLine}
           </Text>
           {trimmedDescription ? (
             <Text
@@ -99,8 +116,8 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
           flexShrink: 0,
           gap: 4,
           paddingHorizontal: 8,
-          paddingVertical: 4,
-          borderRadius: 8,
+          paddingVertical: 3,
+          borderRadius: 6,
           backgroundColor: colors.surface2,
         }}>
           <Icon name={statusMeta.icon} size={12} color={statusMeta.color} />
@@ -114,6 +131,7 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
           borderWidth: 1,
           borderTopWidth: 0,
           borderColor,
+          borderLeftColor: statusMeta.color,
           borderBottomLeftRadius: 8,
           borderBottomRightRadius: 8,
           backgroundColor: colors.surface0,
@@ -132,6 +150,36 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
                 Failure reason
               </Text>
               <Text selectable style={{ fontSize: baseFontSize, color: colors.foreground }}>{error}</Text>
+            </View>
+          ) : null}
+          {typeof copyText === "function" ? (
+            <View style={{
+              flexDirection: "row",
+              justifyContent: "flex-end",
+              paddingHorizontal: 8,
+              paddingTop: error ? 0 : 8,
+            }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Copy agent log output"
+                hitSlop={6}
+                onPress={() => void handleCopyLog()}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                })}
+              >
+                <Text style={{ fontSize: smallFontSize, color: colors.foregroundMuted }}>
+                  {copied ? "Copied" : "Copy log"}
+                </Text>
+              </Pressable>
             </View>
           ) : null}
           <ScrollView

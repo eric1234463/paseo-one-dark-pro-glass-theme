@@ -3,6 +3,20 @@ import { z } from "zod";
 
 export const turnSummaryMetadataKey = "paseo-one-dark-pro-glass-theme.turnSummary";
 
+export const MAX_TURN_SUMMARY_FAILURES = 5;
+export const MAX_TURN_SUMMARY_EDITED_FILES = 10;
+
+const MAX_TOOL_LENGTH = 64;
+const MAX_TARGET_LENGTH = 160;
+const MAX_REASON_LENGTH = 300;
+
+export const turnSummaryFailureSchema = z.object({
+  tool: z.string().min(1),
+  target: z.string().optional(),
+  reason: z.string().optional(),
+  exitCode: z.number().int().optional(),
+});
+
 export const turnSummaryCountsSchema = z.object({
   commands: z.number().int().min(0),
   filesEdited: z.number().int().min(0),
@@ -15,8 +29,11 @@ export const turnSummaryCountsSchema = z.object({
 
 export const turnSummaryMetadataSchema = turnSummaryCountsSchema.extend({
   turnId: z.string().min(1),
+  failures: z.array(turnSummaryFailureSchema).optional(),
+  editedFilePaths: z.array(z.string().min(1)).optional(),
 });
 
+export type TurnSummaryFailure = z.infer<typeof turnSummaryFailureSchema>;
 export type TurnSummaryCounts = z.infer<typeof turnSummaryCountsSchema>;
 export type TurnSummaryMetadata = z.infer<typeof turnSummaryMetadataSchema>;
 
@@ -25,10 +42,34 @@ export interface TurnSummaryEntryInput {
   item: {
     type: string;
     callId?: string;
+    name?: string;
     status?: string;
+    error?: unknown;
+    mcp?: {
+      server: string;
+      tool: string;
+    };
     detail?: {
       type: string;
       filePath?: string;
+      command?: string;
+      output?: unknown;
+      exitCode?: number | null;
+      query?: string;
+      url?: string;
+      code?: number;
+      codeText?: string;
+      branchName?: string;
+      log?: string;
+      commands?: readonly {
+        command?: string;
+        status?: string;
+        exitCode?: number | null;
+        log?: string;
+      }[];
+      subAgentType?: string;
+      description?: string;
+      label?: string;
     };
   };
 }
@@ -37,12 +78,172 @@ export interface TurnSummaryPart {
   key: keyof TurnSummaryCounts | "tokens" | "context" | "cost";
   text: string;
   tone: "muted" | "warning" | "danger";
+  contextPercent?: number;
 }
 
 export type TurnUsageInput = Readonly<AgentUsage>;
 
 function pluralize(count: number, singular: string, plural: string): string {
   return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function truncateStart(text: string, maxChars: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd()}…`;
+}
+
+function truncateTail(text: string, maxChars: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  return `…${chars.slice(-(Math.max(1, maxChars - 1))).join("").trimStart()}`;
+}
+
+function normalizeInlineText(text: string | undefined, maxChars: number): string | undefined {
+  if (!text) return undefined;
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (!collapsed) return undefined;
+  return truncateStart(collapsed, maxChars);
+}
+
+function normalizePathText(filePath: string | undefined, maxChars: number): string | undefined {
+  if (!filePath) return undefined;
+  const trimmed = filePath.trim();
+  if (!trimmed) return undefined;
+  return truncateTail(trimmed, maxChars);
+}
+
+function humanizeToolName(name: string | undefined): string {
+  const trimmed = name?.trim() ?? "";
+  if (!trimmed) return "Tool";
+  if (/[:./]/.test(trimmed) || trimmed.includes("__")) return trimmed;
+  const words = trimmed
+    .replace(/[._-]+/g, " ")
+    .split(" ")
+    .filter((segment) => segment.length > 0)
+    .join(" ");
+  if (!words) return "Tool";
+  return words.charAt(0).toUpperCase() + words.slice(1).toLowerCase();
+}
+
+function extractErrorText(error: unknown): string | undefined {
+  if (error == null) return undefined;
+  if (typeof error === "string") return error.trim() || undefined;
+  if (typeof error === "object" && !Array.isArray(error)) {
+    const record = error as Record<string, unknown>;
+    for (const key of ["content", "message", "error"] as const) {
+      if (typeof record[key] === "string" && record[key].trim()) {
+        return record[key].trim();
+      }
+    }
+  }
+  try {
+    const serialized = JSON.stringify(error);
+    return serialized && serialized !== "{}" ? serialized : undefined;
+  } catch {
+    return String(error).trim() || undefined;
+  }
+}
+
+function extractFailureDetail(item: TurnSummaryEntryInput["item"]): TurnSummaryFailure {
+  const detail = item.detail;
+  let tool: string;
+  let target: string | undefined;
+  let exitCode: number | undefined;
+  let fallbackReason: string | undefined;
+  let fallbackFromTail = false;
+
+  switch (detail?.type) {
+    case "shell":
+      tool = "Shell";
+      target = normalizeInlineText(detail.command, MAX_TARGET_LENGTH);
+      if (typeof detail.exitCode === "number" && Number.isInteger(detail.exitCode)) {
+        exitCode = detail.exitCode;
+      }
+      if (typeof detail.output === "string" && detail.output.trim()) {
+        fallbackReason = detail.output.trim();
+        fallbackFromTail = true;
+      }
+      break;
+    case "read":
+      tool = "Read";
+      target = normalizePathText(detail.filePath, MAX_TARGET_LENGTH);
+      break;
+    case "edit":
+      tool = "Edit";
+      target = normalizePathText(detail.filePath, MAX_TARGET_LENGTH);
+      break;
+    case "write":
+      tool = "Write";
+      target = normalizePathText(detail.filePath, MAX_TARGET_LENGTH);
+      break;
+    case "search":
+      tool = "Search";
+      target = normalizeInlineText(detail.query, MAX_TARGET_LENGTH);
+      break;
+    case "fetch":
+      tool = "Fetch";
+      target = normalizeInlineText(detail.url, MAX_TARGET_LENGTH);
+      if (typeof detail.code === "number" && Number.isFinite(detail.code)) {
+        fallbackReason = detail.codeText?.trim()
+          ? `HTTP ${detail.code} ${detail.codeText.trim()}`
+          : `HTTP ${detail.code}`;
+      } else if (detail.codeText?.trim()) {
+        fallbackReason = detail.codeText.trim();
+      }
+      break;
+    case "worktree_setup": {
+      tool = "Worktree setup";
+      const failedCmd = detail.commands?.find((cmd) => cmd.status === "failed");
+      target = normalizeInlineText(failedCmd?.command ?? detail.branchName, MAX_TARGET_LENGTH);
+      if (typeof failedCmd?.exitCode === "number" && Number.isInteger(failedCmd.exitCode)) {
+        exitCode = failedCmd.exitCode;
+      }
+      const log = failedCmd?.log?.trim() || detail.log?.trim();
+      if (log) {
+        fallbackReason = log;
+        fallbackFromTail = true;
+      }
+      break;
+    }
+    case "sub_agent":
+      tool = detail.subAgentType?.trim() || "Task";
+      target = normalizeInlineText(detail.description, MAX_TARGET_LENGTH);
+      if (detail.log?.trim()) {
+        fallbackReason = detail.log.trim();
+        fallbackFromTail = true;
+      }
+      break;
+    case "plan":
+      tool = "Plan";
+      break;
+    case "plain_text":
+      tool = item.mcp ? `${item.mcp.server}.${item.mcp.tool}` : humanizeToolName(item.name);
+      target = normalizeInlineText(detail.label, MAX_TARGET_LENGTH);
+      break;
+    default:
+      tool = item.mcp ? `${item.mcp.server}.${item.mcp.tool}` : humanizeToolName(item.name);
+      if (typeof detail?.output === "string" && detail.output.trim()) {
+        fallbackReason = detail.output.trim();
+        fallbackFromTail = true;
+      }
+      break;
+  }
+
+  const explicitError = extractErrorText(item.error);
+  const rawReason = explicitError ?? fallbackReason;
+  const reason = rawReason
+    ? (explicitError || !fallbackFromTail
+      ? truncateStart(rawReason, MAX_REASON_LENGTH)
+      : truncateTail(rawReason, MAX_REASON_LENGTH))
+    : undefined;
+
+  return {
+    tool: truncateStart(tool, MAX_TOOL_LENGTH),
+    ...(target ? { target } : {}),
+    ...(reason ? { reason } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+  };
 }
 
 export function isTurnSummaryVisibleStatus(status: string | undefined | null): boolean {
@@ -70,11 +271,15 @@ export function summarizeTurnEntries(
   let fetches = 0;
   let subAgents = 0;
   let failed = 0;
+  const failures: TurnSummaryFailure[] = [];
 
   for (const item of toolCalls.values()) {
     const status = item.status;
     if (status === "failed") {
       failed += 1;
+      if (failures.length < MAX_TURN_SUMMARY_FAILURES) {
+        failures.push(extractFailureDetail(item));
+      }
       continue;
     }
     if (status !== "completed") continue;
@@ -112,6 +317,11 @@ export function summarizeTurnEntries(
     }
   }
 
+  const editedFilePaths = [...editedFiles]
+    .slice(0, MAX_TURN_SUMMARY_EDITED_FILES)
+    .map((filePath) => normalizePathText(filePath, MAX_TARGET_LENGTH))
+    .filter((filePath): filePath is string => Boolean(filePath));
+
   const summary: TurnSummaryMetadata = {
     turnId,
     commands,
@@ -121,6 +331,8 @@ export function summarizeTurnEntries(
     fetches,
     subAgents,
     failed,
+    ...(failures.length > 0 ? { failures } : {}),
+    ...(editedFilePaths.length > 0 ? { editedFilePaths } : {}),
   };
   const total =
     summary.commands +
@@ -220,6 +432,7 @@ function formatUsageParts(
       key: "context",
       text: accessible ? `${pct}% context used` : `Context ${pct}%`,
       tone: ratio >= 0.85 ? "warning" : "muted",
+      ...(accessible ? {} : { contextPercent: pct }),
     });
   }
   if (isNonNegativeFinite(totalCostUsd) && totalCostUsd > 0) {
@@ -234,6 +447,24 @@ function formatUsageParts(
 
 export function formatTurnUsageParts(usage: TurnUsageInput | null | undefined): TurnSummaryPart[] {
   return formatUsageParts(usage, false);
+}
+
+export function formatFailureCopyText(failure: TurnSummaryFailure): string {
+  const header = failure.exitCode !== undefined ? `${failure.tool} (exit ${failure.exitCode})` : failure.tool;
+  const lines = [header];
+  if (failure.target) lines.push(failure.target);
+  if (failure.reason) lines.push(failure.reason);
+  return lines.join("\n");
+}
+
+export function formatFailureFixPrompt(failure: TurnSummaryFailure): string {
+  const subject = failure.target ? `${failure.tool} (${failure.target})` : failure.tool;
+  const detail = failure.reason
+    ? ` Error: ${failure.reason}`
+    : failure.exitCode !== undefined
+      ? ` Exit code: ${failure.exitCode}.`
+      : "";
+  return `Please investigate and fix the failed ${subject} call.${detail}`;
 }
 
 export function formatTurnSummaryAccessibilityLabel(
