@@ -135,6 +135,9 @@ export function summarizeTurnEntries(
 
 export function formatTurnSummaryParts(summary: TurnSummaryCounts): TurnSummaryPart[] {
   const parts: TurnSummaryPart[] = [];
+  if (summary.failed > 0) {
+    parts.push({ key: "failed", text: `${summary.failed} failed`, tone: "danger" });
+  }
   if (summary.commands > 0) {
     parts.push({ key: "commands", text: pluralize(summary.commands, "cmd", "cmds"), tone: "muted" });
   }
@@ -173,9 +176,6 @@ export function formatTurnSummaryParts(summary: TurnSummaryCounts): TurnSummaryP
       tone: "muted",
     });
   }
-  if (summary.failed > 0) {
-    parts.push({ key: "failed", text: `${summary.failed} failed`, tone: "danger" });
-  }
   return parts;
 }
 
@@ -205,7 +205,7 @@ function formatUsageParts(
     if (output !== undefined) tokens.push(`${formatTokenCount(output)} ${accessible ? "output" : "out"}`);
     parts.push({
       key: "tokens",
-      text: accessible ? `${tokens.join(" and ")} tokens` : tokens.join(" / "),
+      text: accessible ? `${tokens.join(" and ")} tokens` : `${tokens.join(" / ")} tokens`,
       tone: "muted",
     });
   }
@@ -218,7 +218,7 @@ function formatUsageParts(
     const pct = Math.min(100, Math.round(ratio * 100));
     parts.push({
       key: "context",
-      text: `${pct}% ${accessible ? "context used" : "ctx"}`,
+      text: accessible ? `${pct}% context used` : `Context ${pct}%`,
       tone: ratio >= 0.85 ? "warning" : "muted",
     });
   }
@@ -241,13 +241,13 @@ export function formatTurnSummaryAccessibilityLabel(
   usage?: TurnUsageInput | null,
 ): string {
   const parts: string[] = [];
+  if (summary.failed > 0) parts.push(pluralize(summary.failed, "failed tool call", "failed tool calls"));
   if (summary.commands > 0) parts.push(pluralize(summary.commands, "command", "commands"));
   if (summary.filesEdited > 0) parts.push(pluralize(summary.filesEdited, "file edited", "files edited"));
   if (summary.filesRead > 0) parts.push(pluralize(summary.filesRead, "file read", "files read"));
   if (summary.searches > 0) parts.push(pluralize(summary.searches, "search", "searches"));
   if (summary.fetches > 0) parts.push(pluralize(summary.fetches, "fetch", "fetches"));
   if (summary.subAgents > 0) parts.push(pluralize(summary.subAgents, "sub-agent", "sub-agents"));
-  if (summary.failed > 0) parts.push(`${summary.failed} failed`);
   parts.push(...formatUsageParts(usage, true).map(({ text }) => text));
   return parts.length > 0 ? `Latest turn: ${parts.join(", ")}` : "Latest turn";
 }

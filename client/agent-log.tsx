@@ -13,6 +13,7 @@ const schema = z.object({
   log: z.string(),
   failed: z.boolean(),
   // Optional so historical version 1 agent-log rows remain valid.
+  error: z.string().optional(),
   status: statusSchema.optional(),
   subAgentType: z.string().optional(),
 });
@@ -32,22 +33,25 @@ function resolveStatusMeta(status: AgentLogStatus, colors: PluginTimelineItemPro
 
 function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema>>) {
   const [expanded, setExpanded] = useState(false);
-  const { description, log, failed, subAgentType } = item.data;
+  const { description, log, error, failed, subAgentType } = item.data;
   const trimmedDescription = description.trim();
   const trimmedType = subAgentType?.trim() ?? "";
   const status: AgentLogStatus = item.data.status ?? (failed ? "failed" : "completed");
   const colors = theme.colors;
   const statusMeta = resolveStatusMeta(status, colors);
+  const borderColor = status === "failed" ? colors.statusDanger : colors.border;
+  const lineCount = log.replace(/(?:\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/).length;
+  const logDetails = `${lineCount} ${lineCount === 1 ? "line" : "lines"}`;
   const heading = trimmedType ? `Agent log · ${trimmedType}` : "Agent log";
   const accessibilityLabel = trimmedDescription
-    ? `${heading}, ${statusMeta.label}, ${trimmedDescription}`
-    : `${heading}, ${statusMeta.label}`;
+    ? `${heading}, ${statusMeta.label}, ${trimmedDescription}, ${logDetails}`
+    : `${heading}, ${statusMeta.label}, ${logDetails}`;
   const baseFontSize = theme.fontSize?.base ?? 14;
   const smallFontSize = theme.fontSize?.sm ?? 12;
   const codeFontSize = theme.fontSize?.code ?? 12;
 
   return (
-    <View style={{ marginVertical: 2 }}>
+    <View style={{ marginVertical: 4 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
@@ -59,10 +63,10 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
           alignItems: "flex-start",
           gap: 8,
           minHeight: 44,
-          paddingHorizontal: 10,
+          paddingHorizontal: 8,
           paddingVertical: 8,
           borderWidth: 1,
-          borderColor: colors.border,
+          borderColor,
           borderTopLeftRadius: 8,
           borderTopRightRadius: 8,
           borderBottomLeftRadius: expanded ? 0 : 8,
@@ -74,17 +78,12 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
           <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-            <Text style={{ fontSize: smallFontSize, fontWeight: "500", color: colors.foregroundMuted }}>
-              {heading}
-            </Text>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-              <Icon name={statusMeta.icon} size={12} color={statusMeta.color} />
-              <Text style={{ fontSize: smallFontSize, fontWeight: "600", color: statusMeta.color }}>
-                {statusMeta.label}
-              </Text>
-            </View>
-          </View>
+          <Text style={{ fontSize: smallFontSize, fontWeight: "500", color: colors.foregroundMuted }}>
+            {heading}
+          </Text>
+          <Text style={{ fontSize: smallFontSize, color: colors.foregroundMuted }}>
+            {logDetails}
+          </Text>
           {trimmedDescription ? (
             <Text
               numberOfLines={expanded ? undefined : 2}
@@ -94,33 +93,65 @@ function AgentLog({ item, theme }: PluginTimelineItemProps<z.infer<typeof schema
             </Text>
           ) : null}
         </View>
+        <View style={{
+          flexDirection: "row",
+          alignItems: "center",
+          flexShrink: 0,
+          gap: 4,
+          paddingHorizontal: 8,
+          paddingVertical: 4,
+          borderRadius: 8,
+          backgroundColor: colors.surface2,
+        }}>
+          <Icon name={statusMeta.icon} size={12} color={statusMeta.color} />
+          <Text style={{ fontSize: smallFontSize, fontWeight: "600", color: statusMeta.color }}>
+            {statusMeta.label}
+          </Text>
+        </View>
       </Pressable>
       {expanded && (
-        <ScrollView
-          nestedScrollEnabled
-          style={{
-            maxHeight: 240,
-            borderWidth: 1,
-            borderTopWidth: 0,
-            borderColor: colors.border,
-            borderBottomLeftRadius: 8,
-            borderBottomRightRadius: 8,
-            backgroundColor: colors.surface0,
-          }}
-          contentContainerStyle={{ paddingHorizontal: 10, paddingVertical: 8 }}
-        >
-          <Text
-            selectable
-            style={{
-              fontFamily: "monospace",
-              fontSize: codeFontSize,
-              lineHeight: Math.round(codeFontSize * 1.5),
-              color: colors.foregroundMuted,
-            }}
+        <View style={{
+          borderWidth: 1,
+          borderTopWidth: 0,
+          borderColor,
+          borderBottomLeftRadius: 8,
+          borderBottomRightRadius: 8,
+          backgroundColor: colors.surface0,
+        }}>
+          {error ? (
+            <View style={{
+              margin: 8,
+              padding: 8,
+              gap: 4,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: colors.statusDanger,
+              backgroundColor: colors.surface2,
+            }}>
+              <Text style={{ fontSize: smallFontSize, fontWeight: "600", color: colors.statusDanger }}>
+                Failure reason
+              </Text>
+              <Text selectable style={{ fontSize: baseFontSize, color: colors.foreground }}>{error}</Text>
+            </View>
+          ) : null}
+          <ScrollView
+            nestedScrollEnabled
+            style={{ maxHeight: 240 }}
+            contentContainerStyle={{ padding: 8 }}
           >
-            {log}
-          </Text>
-        </ScrollView>
+            <Text
+              selectable
+              style={{
+                fontFamily: "monospace",
+                fontSize: codeFontSize,
+                lineHeight: Math.round(codeFontSize * 1.5),
+                color: colors.foregroundMuted,
+              }}
+            >
+              {log}
+            </Text>
+          </ScrollView>
+        </View>
       )}
     </View>
   );
@@ -144,7 +175,8 @@ export function contributeAgentLog(client: PluginClientContext) {
           version: 1,
           data: {
             description: detail.description?.trim() ?? "",
-            log: !errorText ? detail.log : `${detail.log}\n\n${errorText}`,
+            log: detail.log,
+            ...(errorText ? { error: errorText } : {}),
             failed: item.status === "failed",
             status: item.status,
             ...(subAgentType ? { subAgentType } : {}),

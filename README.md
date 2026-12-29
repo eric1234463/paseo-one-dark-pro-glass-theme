@@ -18,17 +18,17 @@ In Paseo, open **Settings → Chat** and set **Chat display** to
 phone, tap the group to open its activity sheet, then tap a call to inspect its
 details. A standalone call keeps its own native row. A sub-agent that returns a log without a child session has a separate,
 collapsed **Agent log** row showing its task description (up to two lines while
-collapsed, full text when expanded) and an explicit status badge (**Running**,
-**Completed**, **Failed**, or **Canceled**) with icon and text. Historical
-version 1 `agent-log` rows without `status` or `subAgentType` continue to
+collapsed, full text when expanded), line count, and a right-aligned status badge (**Running**,
+**Completed**, **Failed**, or **Canceled**) with icon and text. Expand a failed
+row to see the failure reason above the scrollable log when available. Historical
+version 1 `agent-log` rows without `status`, `subAgentType`, or `error` continue to
 render. Keep **Expand thinking** off to open raw reasoning on demand.
 
 Assistant messages that contain raw `<atem:function_calls>` XML — some
 models emit an intended tool call as plain text instead of a native call —
 are sanitized by `client/malformed-tool-call.tsx`: the XML block is removed,
-surrounding prose still renders as Markdown, and a muted notice names the
-call that was not executed. This is display-only; the lost call itself must
-be fixed upstream in the agent or provider.
+surrounding prose still renders as Markdown, and a **Tool call not run**
+warning names the affected tools. Ask the agent to retry the call if needed.
 
 Assistant messages, including interim explanations, rendered Markdown tables
 and final replies, stay in the timeline alongside user messages, plans and
@@ -38,26 +38,28 @@ ends, and **Full** shows each tool call separately.
 
 ## Latest turn summary
 
-After a completed interactive turn with tool activity, a compact footer row
+After a completed interactive turn with tool activity, a compact **Last turn** footer
 (`client/turn-summary.tsx`) summarizes real counts from that turn only (such as
 commands, unique files edited or read, searches, fetches, sub-agents, and
-failed calls). Turns with no recorded tool activity, running turns, and stale
-entries are hidden. On Paseo app versions newer than 0.22.4, the footer can
+failed calls). Failed calls appear first with an alert badge. Turns with no
+recorded tool activity, running turns, and stale entries are hidden. On Paseo app versions newer than 0.22.4, the footer can
 also show input and output tokens, context window usage, and estimated USD
-cost when the agent's `lastUsage` provides those values. Context usage at
-85% or higher is highlighted.
+cost in a separate row when the agent's `lastUsage` provides those values.
+Context usage at 85% or higher includes a warning icon.
 
 ## Codex Next Prompt
 
 When a Codex reply ends with `**Next prompt:** <prompt>`, a compact composer
 pill (`client/next-prompt.tsx`) appears above that agent's composer using
 `addComposerPillItem` and `useComposers({ agentId })`, isolated per agent and
-host. On desktop, clicking the pill fills an empty draft and focuses the
-composer (or opens the preview popover if the draft already has text); preview
-and dismiss buttons sit beside it. On compact/mobile layouts, tapping the pill
-opens a native popover bottom sheet with the full scrollable prompt, **Insert**,
-and **Dismiss**. It never overwrites existing draft text (including whitespace)
-or auto-sends. Suggestions are cleared when the next turn starts (or fails /
+host. On desktop, **Insert** fills an empty draft and focuses the composer.
+**Preview next** opens the full suggestion when the draft has text. Preview
+and dismiss buttons sit beside the pill. On compact/mobile layouts, tapping the
+pill opens the full scrollable suggestion in a native bottom sheet. With an
+existing draft (including whitespace), **Insert** stays disabled and **Copy** is
+uses the client clipboard when available. If copying fails, select and copy the
+suggestion manually. Inserting leaves the
+prompt in the draft for review before sending. Suggestions are cleared when the next turn starts (or fails /
 cancels), and dismissing persists to agent metadata when supported. Press
 **Mod+Shift+Y** (customizable in **Settings → Shortcuts**, scoped to the
 focused agent with an active suggestion; never **Tab**) to accept the current

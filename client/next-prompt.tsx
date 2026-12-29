@@ -8,8 +8,8 @@ import {
   useComposers,
   usePaseo,
 } from "@getpaseo/plugin/client";
-import { ComposerPill, Icon, ScrollView, Shortcut } from "@getpaseo/plugin/client/ui";
-import { useCallback, useSyncExternalStore } from "react";
+import { ComposerPill, copyText, Icon, ScrollView, Shortcut } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   formatNextPromptPillLabel,
@@ -189,6 +189,29 @@ export function contributeNextPrompt(client: PluginClientContext) {
     const smallFontSize = theme.fontSize?.sm ?? 12;
     const draftEmpty = composer !== null && composer.prompt.length === 0;
 
+    const [copyResult, setCopyResult] = useState<{ turnId: string; status: "copied" | "failed" } | null>(null);
+    const copyStatus = copyResult?.turnId === suggestion?.turnId ? copyResult?.status : undefined;
+
+    useEffect(() => {
+      if (copyResult?.status !== "copied") return;
+      const timeout = setTimeout(() => setCopyResult(null), 1500);
+      return () => clearTimeout(timeout);
+    }, [copyResult]);
+
+    const handleCopy = async () => {
+      if (!suggestion || draftEmpty) return;
+      const { prompt, turnId } = suggestion;
+      if (typeof copyText !== "function") {
+        setCopyResult({ turnId, status: "failed" });
+        return;
+      }
+      try {
+        await copyText(prompt);
+        setCopyResult({ turnId, status: "copied" });
+      } catch {
+        setCopyResult({ turnId, status: "failed" });
+      }
+    };
     const handleInsert = () => {
       if (accept()) close();
     };
@@ -251,7 +274,7 @@ export function contributeNextPrompt(client: PluginClientContext) {
             <Text style={{ fontSize: baseFontSize, fontWeight: "600", color: colors.foreground }}>
               Next prompt
             </Text>
-            {hasActionApi && !layout.compact ? (
+            {hasActionApi && draftEmpty && !layout.compact ? (
               <Shortcut action={nextPromptAcceptActionId} />
             ) : null}
           </View>
@@ -271,6 +294,10 @@ export function contributeNextPrompt(client: PluginClientContext) {
             <Icon name="X" size={16} color={colors.foregroundMuted} />
           </Pressable>
         </View>
+
+        <Text style={{ fontSize: smallFontSize, color: colors.foregroundMuted }}>
+          Suggested follow-up · inserts into draft without sending
+        </Text>
 
         <ScrollView
           style={{
@@ -297,22 +324,49 @@ export function contributeNextPrompt(client: PluginClientContext) {
         </ScrollView>
 
         {!composer ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
             <Icon name="CircleAlert" size={14} color={colors.foregroundMuted} />
             <Text style={{ flexShrink: 1, fontSize: smallFontSize, color: colors.foregroundMuted }}>
               Composer is unavailable right now.
             </Text>
           </View>
         ) : !draftEmpty ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
             <Icon name="CircleAlert" size={14} color={colors.statusWarning} />
             <Text style={{ flexShrink: 1, fontSize: smallFontSize, color: colors.statusWarning }}>
-              Your draft is not empty. Clear it before inserting.
+              Clear your draft to insert this suggestion, or copy it.
             </Text>
           </View>
         ) : null}
 
-        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+        {!draftEmpty && copyStatus === "failed" ? (
+          <Text accessibilityLiveRegion="polite" style={{ fontSize: smallFontSize, color: colors.statusWarning }}>
+            Could not copy automatically. Select the suggestion above and copy it manually.
+          </Text>
+        ) : null}
+
+        <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
+          {!draftEmpty ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={handleCopy}
+              style={({ pressed }) => ({
+                minHeight: 44,
+                minWidth: 44,
+                justifyContent: "center",
+                alignItems: "center",
+                paddingHorizontal: 8,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+              })}
+            >
+              <Text accessibilityLiveRegion="polite" style={{ fontSize: baseFontSize, color: colors.foreground }}>
+                {copyStatus === "copied" ? "Copied" : "Copy"}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Dismiss next prompt suggestion"
@@ -322,7 +376,7 @@ export function contributeNextPrompt(client: PluginClientContext) {
               minWidth: 44,
               justifyContent: "center",
               alignItems: "center",
-              paddingHorizontal: 14,
+              paddingHorizontal: 8,
               borderRadius: 8,
               borderWidth: 1,
               borderColor: colors.border,
@@ -377,55 +431,52 @@ export function contributeNextPrompt(client: PluginClientContext) {
       return (
         <ComposerPill
           icon="Sparkles"
-          label={formatNextPromptPillLabel(suggestion.prompt, true)}
+          label={formatNextPromptPillLabel(suggestion.prompt, true, draftEmpty)}
           title="View suggested next prompt"
           onPress={() => openPopover(NextPromptPopover)}
         />
       );
     }
 
-    const desktopTitle = draftEmpty
-      ? `${suggestion.prompt}\n\nClick to insert into empty draft.`
-      : `${suggestion.prompt}\n\nYour draft is not empty. Click to preview or dismiss.`;
-
     return (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
-        <ComposerPill
-          icon="Sparkles"
-          label={formatNextPromptPillLabel(suggestion.prompt, false)}
-          title={desktopTitle}
-          onPress={() => {
-            if (draftEmpty) accept();
-            else openPopover(NextPromptPopover);
-          }}
-        />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
+        <View style={{ flexShrink: 1, minWidth: 0 }}>
+          <ComposerPill
+            icon="Sparkles"
+            label={formatNextPromptPillLabel(suggestion.prompt, false, draftEmpty)}
+            onPress={() => {
+              if (draftEmpty) accept();
+              else openPopover(NextPromptPopover);
+            }}
+          />
+        </View>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="View full next prompt suggestion"
-          hitSlop={8}
           onPress={() => openPopover(NextPromptPopover)}
           style={({ pressed }) => ({
-            width: 28,
-            height: 28,
+            width: 44,
+            height: 44,
+            flexShrink: 0,
             justifyContent: "center",
             alignItems: "center",
-            borderRadius: 6,
+            borderRadius: 8,
             backgroundColor: pressed ? colors.surface2 : "transparent",
           })}
         >
-          <Icon name="Maximize2" size={14} color={colors.foregroundMuted} />
+          <Icon name="Eye" size={14} color={colors.foregroundMuted} />
         </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Dismiss next prompt suggestion"
-          hitSlop={8}
           onPress={dismiss}
           style={({ pressed }) => ({
-            width: 28,
-            height: 28,
+            width: 44,
+            height: 44,
+            flexShrink: 0,
             justifyContent: "center",
             alignItems: "center",
-            borderRadius: 6,
+            borderRadius: 8,
             backgroundColor: pressed ? colors.surface2 : "transparent",
           })}
         >

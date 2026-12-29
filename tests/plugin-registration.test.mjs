@@ -73,6 +73,50 @@ test("registers the theme and supporting features without a sidebar view", async
   ]);
 });
 
+function relativeLuminance(hex) {
+  const channels = hex.slice(1).match(/../g).map((channel) => {
+    const srgb = parseInt(channel, 16) / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  });
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+}
+
+test("T3 Soft preserves its text and accent tokens and meets normal text contrast on key surfaces", async () => {
+  const contribute = await loadPluginContribution([]);
+  let palette;
+  contribute({ addTheme: ({ colors }) => { palette = colors; } });
+  const expectedColors = {
+    background: "#141414",
+    foreground: "#F5F5F5",
+    mutedForeground: "#A3A3A3",
+    foregroundExtraMuted: "#949494",
+    accent: "#51A2FF",
+    ring: "#346BF1",
+    control: "#2A3A4C",
+    raised: "#1D1D1D",
+    border: "#303030",
+    sidebarHover: "#242424",
+    sidebarSelected: "#272E36",
+    surface3: "#222222",
+    surface4: "#383838",
+  };
+  for (const [role, color] of Object.entries(expectedColors)) {
+    assert.equal(palette[role], color, role);
+  }
+  for (const color of Object.values(palette)) {
+    assert.match(color, /^#[0-9A-F]{6}$/);
+  }
+  for (const surface of ["background", "raised", "control", "sidebarSelected"]) {
+    const textRoles = ["foreground", "mutedForeground"];
+    // Use the primary or muted text tokens for controls.
+    if (surface !== "control") textRoles.push("foregroundExtraMuted");
+    for (const text of textRoles) {
+      const ratio = (relativeLuminance(palette[text]) + 0.05) / (relativeLuminance(palette[surface]) + 0.05);
+      assert.ok(ratio >= 4.5, `${text} on ${surface}: ${ratio.toFixed(2)}:1`);
+    }
+  }
+});
+
 test("server entry registers next-prompt and turn-state hooks without Compare RPCs and cleans them up", async () => {
   const source = await readFile(new URL("../index.server.ts", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {

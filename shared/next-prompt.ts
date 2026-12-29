@@ -27,12 +27,13 @@ export function isNextPromptVisibleStatus(status: string | undefined | null): bo
   return status === "idle" || status === "closed";
 }
 
-export function formatNextPromptPillLabel(prompt: string, compact: boolean): string {
+export function formatNextPromptPillLabel(prompt: string, compact: boolean, draftEmpty: boolean): string {
   if (compact) return "Next prompt";
   const normalized = prompt.replace(/\s+/g, " ").trim();
-  const maxChars = 32;
-  const preview = normalized.length > maxChars
-    ? `${normalized.slice(0, maxChars - 1).trimEnd()}…`
+  const characters = Array.from(normalized);
+  const maxChars = 56;
+  const preview = characters.length > maxChars
+    ? `${characters.slice(0, maxChars - 1).join("").trimEnd()}…`
     : normalized;
-  return `Next: ${preview}`;
+  return `${draftEmpty ? "Insert" : "Preview next"}: ${preview}`;
 }

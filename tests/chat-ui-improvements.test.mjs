@@ -37,7 +37,7 @@ async function loadTsModule(relativePath, mocks = {}, options = {}) {
     if (request === "react/jsx-runtime") return jsxRuntime;
     throw new Error(`Unexpected import in ${relativePath}: ${request}`);
   };
-  vm.runInNewContext(outputText, { module, exports: module.exports, require, console: options.console ?? console });
+  vm.runInNewContext(outputText, { module, exports: module.exports, require, console: options.console ?? console, ...options.globals });
   return module.exports;
 }
 
@@ -93,11 +93,14 @@ test("extractNextPrompt follows last-line convention and validates limits", asyn
   assert.equal(shared.isNextPromptVisibleStatus("running"), false);
   assert.equal(shared.isNextPromptVisibleStatus("initializing"), false);
   assert.equal(shared.isNextPromptVisibleStatus("error"), false);
-  assert.equal(shared.formatNextPromptPillLabel("A very long suggested follow-up prompt text", true), "Next prompt");
-  const desktopLabel = shared.formatNextPromptPillLabel("A very long suggested follow-up prompt text here", false);
-  assert.ok(desktopLabel.startsWith("Next: "));
-  assert.ok(desktopLabel.endsWith("…"));
-  assert.ok(desktopLabel.length <= 40);
+  assert.equal(shared.formatNextPromptPillLabel("Long follow-up", true, true), "Next prompt");
+  const fullPreview = "A very long suggested follow-up prompt text here";
+  assert.equal(shared.formatNextPromptPillLabel(fullPreview, false, true), `Insert: ${fullPreview}`);
+  const longerPrompt = "a".repeat(60);
+  assert.equal(shared.formatNextPromptPillLabel(longerPrompt, false, false), `Preview next: ${"a".repeat(55)}…`);
+  const emojiAtBoundary = `${"a".repeat(54)}😀x`;
+  assert.equal(shared.formatNextPromptPillLabel(emojiAtBoundary, false, true), `Insert: ${emojiAtBoundary}`);
+  assert.equal(shared.formatNextPromptPillLabel(`${emojiAtBoundary}y`, false, true), `Insert: ${"a".repeat(54)}😀…`);
 });
 
 test("summarizeTurnEntries computes truthful deduplicated counts and hides empty/stale data", async () => {
@@ -143,18 +146,18 @@ test("summarizeTurnEntries computes truthful deduplicated counts and hides empty
   assert.deepEqual(
     norm(summaryMod.formatTurnSummaryParts(summary).map((p) => `${p.text}:${p.tone}`)),
     [
+      "2 failed:danger",
       "1 cmd:muted",
       "1 file edited:muted",
       "1 file read:muted",
       "1 search:muted",
       "1 fetch:muted",
       "1 sub-agent:muted",
-      "2 failed:danger",
     ],
   );
   assert.equal(
     summaryMod.formatTurnSummaryAccessibilityLabel(summary),
-    "Latest turn: 1 command, 1 file edited, 1 file read, 1 search, 1 fetch, 1 sub-agent, 2 failed",
+    "Latest turn: 2 failed tool calls, 1 command, 1 file edited, 1 file read, 1 search, 1 fetch, 1 sub-agent",
   );
   assert.equal(summaryMod.isTurnSummaryVisibleStatus("idle"), true);
   assert.equal(summaryMod.isTurnSummaryVisibleStatus("running"), false);
@@ -193,7 +196,7 @@ test("summarizeTurnEntries counts each failed call only once in failed after ded
     norm(summaryMod.formatTurnSummaryParts(failedOnly).map((p) => `${p.text}:${p.tone}`)),
     ["7 failed:danger"],
   );
-  assert.equal(summaryMod.formatTurnSummaryAccessibilityLabel(failedOnly), "Latest turn: 7 failed");
+  assert.equal(summaryMod.formatTurnSummaryAccessibilityLabel(failedOnly), "Latest turn: 7 failed tool calls");
 
   const retriedToSuccess = summaryMod.summarizeTurnEntries([
     { turnId: "tr", item: { type: "tool_call", callId: "s1", status: "failed", detail: { type: "shell" } } },
@@ -238,7 +241,7 @@ test("manifest splits daemon and app requirements and the package and lockfile p
   assert.deepEqual(pkg.files, ["paseo-plugin.json", "index.client.tsx", "index.server.ts", "client/", "server/", "shared/"]);
 });
 
-test("compact mobile Next Prompt pill opens popover with full prompt, guards non-empty draft, inserts, and dismisses", async () => {
+test("Next Prompt opens the mobile sheet, copies with an active draft, and changes desktop action with draft state", async () => {
   const shared = await loadTsModule("../shared/next-prompt.ts");
   let currentAgent = null;
   let currentComposer = null;
@@ -255,16 +258,45 @@ test("compact mobile Next Prompt pill opens popover with full prompt, guards non
       },
     }),
   };
+  const nextPromptUI = { ...uiStub };
+  let copyResult = null;
+  let effectDependency;
+  let cleanupEffect;
+  let nextTimeout = 0;
+  const timers = new Map();
+  const canceledTimers = [];
+  const react = {
+    useCallback: (fn) => fn,
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    useState: () => [copyResult, (value) => { copyResult = value; }],
+    useEffect: (effect, [dependency]) => {
+      if (dependency === effectDependency) return;
+      cleanupEffect?.();
+      effectDependency = dependency;
+      cleanupEffect = effect();
+    },
+  };
   const mod = await loadTsModule("../client/next-prompt.tsx", {
     "../shared/next-prompt": shared,
     "@getpaseo/plugin/client": hooks,
-    "@getpaseo/plugin/client/ui": uiStub,
+    "@getpaseo/plugin/client/ui": nextPromptUI,
     "react-native": rnStub,
-    react: {
-      useCallback: (fn) => fn,
-      useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    react,
+  }, {
+    jsxRuntime: elementJsxRuntime,
+    globals: {
+      setTimeout: (callback, delay) => {
+        assert.equal(delay, 1500);
+        const handle = ++nextTimeout;
+        timers.set(handle, callback);
+        return handle;
+      },
+      clearTimeout: (handle) => {
+        canceledTimers.push(handle);
+        timers.delete(handle);
+      },
     },
-  }, { jsxRuntime: elementJsxRuntime });
+  });
 
   let PillComponent;
   const cleanup = mod.contributeNextPrompt({
@@ -299,11 +331,11 @@ test("compact mobile Next Prompt pill opens popover with full prompt, guards non
   let closed = 0;
   const composerCalls = [];
 
-  const renderPill = () => PillComponent({
+  const renderPill = (layout = compactLayout) => PillComponent({
     agentId: currentAgent.id,
     workspaceId: "ws-1",
     host: { id: "host-mobile", label: "Mobile" },
-    layout: compactLayout,
+    layout,
     theme,
     openScreen: () => {},
     openPopover: (Component) => { PopoverComponent = Component; },
@@ -347,11 +379,62 @@ test("compact mobile Next Prompt pill opens popover with full prompt, guards non
   assert.deepEqual(composerCalls, []);
   assert.equal(closed, 0);
 
+  const buttonByText = (tree, text) => findElements(tree, (el) =>
+    el.type === "Pressable" && el.props.children?.props?.children === text)[0];
+  assert.ok(findElements(blockedPopover, ({ props }) => props.children ===
+    "Suggested follow-up · inserts into draft without sending").length);
+  const copy = buttonByText(blockedPopover, "Copy");
+  const manualCopyHint = (tree) => findElements(tree, ({ props }) =>
+    props.children === "Could not copy automatically. Select the suggestion above and copy it manually.")[0];
+  await copy.props.onPress();
+  assert.equal(manualCopyHint(renderPopover()).props.accessibilityLiveRegion, "polite");
+  assert.deepEqual(composerCalls, []);
+
+  const clipboardWrites = [];
+  nextPromptUI.copyText = async (text) => { clipboardWrites.push(text); };
+  await copy.props.onPress();
+  assert.deepEqual(clipboardWrites, [fullPrompt]);
+  const copiedPopover = renderPopover();
+  assert.ok(buttonByText(copiedPopover, "Copied"));
+  assert.equal(manualCopyHint(copiedPopover), undefined);
+  const [expiryHandle] = timers.keys();
+  const expire = timers.get(expiryHandle);
+  timers.delete(expiryHandle);
+  expire();
+  assert.ok(buttonByText(renderPopover(), "Copy"));
+
+  nextPromptUI.copyText = async () => { throw new Error("Clipboard denied"); };
+  await copy.props.onPress();
+  const deniedPopover = renderPopover();
+  assert.ok(manualCopyHint(deniedPopover));
+  assert.ok(buttonByText(deniedPopover, "Copy"));
+  assert.deepEqual(composerCalls, []);
+
+  nextPromptUI.copyText = async () => {};
+  await copy.props.onPress();
+  assert.ok(buttonByText(renderPopover(), "Copied"));
+  const [unmountHandle] = timers.keys();
+  assert.equal(typeof timers.get(unmountHandle), "function");
+  cleanupEffect?.();
+  assert.equal(canceledTimers.at(-1), unmountHandle);
+  assert.equal(timers.has(unmountHandle), false);
+  copyResult = null;
+  cleanupEffect = undefined;
+  effectDependency = undefined;
+
+  currentComposer = { ...currentComposer, prompt: "   " };
+  const [whitespaceInsert] = findElements(renderPopover(),
+    ({ props }) => props.accessibilityLabel === "Insert next prompt into empty draft");
+  assert.equal(whitespaceInsert.props.disabled, true);
+  whitespaceInsert.props.onPress();
+  assert.deepEqual(composerCalls, []);
+
   // Empty draft enables Insert, sets full prompt, focuses end, never sends, closes, and hides pill.
   currentComposer = { ...currentComposer, prompt: "" };
   const readyPopover = renderPopover();
   const [readyInsert] = findElements(readyPopover, (el) => el.props.accessibilityLabel === "Insert next prompt into empty draft");
   assert.equal(readyInsert.props.disabled, false);
+  assert.equal(buttonByText(readyPopover, "Copy"), undefined);
   readyInsert.props.onPress();
   assert.deepEqual(norm(composerCalls), [
     ["set", fullPrompt],
@@ -377,6 +460,28 @@ test("compact mobile Next Prompt pill opens popover with full prompt, guards non
   assert.equal(closed, 2);
   assert.deepEqual(norm(metadataClears), [{ id: "agent-m1", patch: { [shared.nextPromptMetadataKey]: null } }]);
   assert.equal(renderPill(), null);
+
+  currentAgent.metadata[shared.nextPromptMetadataKey] = { turnId: "turn-3", prompt: fullPrompt };
+  const desktop = { compact: false, platform: "web" };
+  currentComposer = { ...currentComposer, prompt: "existing draft" };
+  const desktopTree = renderPill(desktop);
+  assert.equal(desktopTree.props.style.gap, 4);
+  const [previewPill] = findElements(desktopTree, ({ type }) => type === "ComposerPill");
+  assert.match(previewPill.props.label, /^Preview next: .+…$/);
+  assert.equal(findElements(desktopTree, ({ props }) => props.name === "Eye").length, 1);
+  PopoverComponent = null;
+  previewPill.props.onPress();
+  assert.equal(typeof PopoverComponent, "function");
+  assert.equal(composerCalls.length, 2);
+
+  currentComposer = { ...currentComposer, prompt: "" };
+  const [insertPill] = findElements(renderPill(desktop), ({ type }) => type === "ComposerPill");
+  assert.match(insertPill.props.label, /^Insert: .+…$/);
+  PopoverComponent = null;
+  insertPill.props.onPress();
+  assert.equal(PopoverComponent, null);
+  assert.deepEqual(composerCalls[2], ["set", fullPrompt]);
+  assert.equal(renderPill(desktop), null);
 
   cleanup();
 });
@@ -670,7 +775,7 @@ test("turn usage formats partial counters and skips missing or invalid metrics",
     [{ outputTokens: 1_234_567 }, "1.23M out"],
     [{ outputTokens: 2_000_000 }, "2M out"],
   ]) {
-    assert.deepEqual(norm(formatTurnUsageParts(usage)), [{ key: "tokens", text: tokenText, tone: "muted" }]);
+    assert.deepEqual(norm(formatTurnUsageParts(usage)), [{ key: "tokens", text: `${tokenText} tokens`, tone: "muted" }]);
   }
   for (const [used, pct, tone] of [
     [0, 0, "muted"],
@@ -683,7 +788,7 @@ test("turn usage formats partial counters and skips missing or invalid metrics",
     assert.deepEqual(norm(formatTurnUsageParts({
       contextWindowUsedTokens: used,
       contextWindowMaxTokens: 1000,
-    })), [{ key: "context", text: `${pct}% ctx`, tone }]);
+    })), [{ key: "context", text: `Context ${pct}%`, tone }]);
   }
   assert.deepEqual(norm(formatTurnUsageParts({ totalCostUsd: 0.002 })), [{ key: "cost", text: "<$0.01", tone: "muted" }]);
   assert.deepEqual(norm(formatTurnUsageParts({ totalCostUsd: 0.184 })), [{ key: "cost", text: "$0.18", tone: "muted" }]);
@@ -714,31 +819,45 @@ test("turn footer appends and announces usage only for a visible summary with to
   );
   let Footer;
   contributeTurnSummary({ addChatFooterItem: ({ Component }) => { Footer = Component; } });
-  const colors = { foregroundMuted: "#AAAAAA", statusWarning: "#FFAA00", statusDanger: "#FF0000" };
+  const colors = { foregroundMuted: "#AAAAAA", statusWarning: "#FFAA00", statusDanger: "#FF0000", border: "#303030" };
   const render = () => Footer({ agentId: "a1", theme: { colors } });
   const rendered = render();
   assert.equal(rendered.props.accessibilityLabel,
-    "Latest turn: 2 commands, 1 failed, 12.4k input and 1.8k output tokens, 85% context used, $0.18");
-  const parts = findElements(rendered, ({ type, props }) => type === "Text" && props.children !== "·");
-  assert.deepEqual(parts.map(({ props }) => [props.children, props.style.color, props.style.fontWeight]), [
-    ["2 cmds", colors.foregroundMuted, "400"],
-    ["1 failed", colors.statusDanger, "600"],
-    ["12.4k in / 1.8k out", colors.foregroundMuted, "400"],
-    ["85% ctx", colors.statusWarning, "600"],
-    ["$0.18", colors.foregroundMuted, "400"],
-  ]);
-  agent = {
-    ...agent,
-    lastUsage: { contextWindowUsedTokens: 849, contextWindowMaxTokens: 1000 },
-  };
-  const [belowThreshold] = findElements(render(), ({ type, props }) => type === "Text" && props.children === "85% ctx");
-  assert.equal(belowThreshold.props.style.color, colors.foregroundMuted);
-  assert.equal(belowThreshold.props.style.fontWeight, "400");
+    "Latest turn: 1 failed tool call, 2 commands, 12.4k input and 1.8k output tokens, 85% context used, $0.18");
+  const [activity, usage] = rendered.props.children;
+  const textNodes = (tree) => findElements(tree, ({ type }) => type === "Text");
+  const icons = (tree) => findElements(tree, ({ type }) => type === "Icon").map(({ props }) => props.name);
+  const activityParts = textNodes(activity);
+  assert.deepEqual(activityParts.map(({ props }) => props.children), ["Last turn", "1 failed", "2 cmds"]);
+  assert.equal(activityParts[1].props.style[1].color, colors.statusDanger);
+  assert.equal(rendered.props.style.borderLeftColor, colors.statusDanger);
+  assert.deepEqual(icons(activity), ["CircleAlert"]);
+  assert.deepEqual(textNodes(usage).map(({ props }) => props.children), ["12.4k in / 1.8k out tokens", "Context 85%", "$0.18"]);
+  assert.equal(usage.props.style[1].borderTopWidth, 1);
+
+  const noFailureMetadata = { [shared.turnSummaryMetadataKey]: { ...summary, failed: 0 } };
+  for (const [context, color, expectedIcons] of [
+    [84, colors.border, []],
+    [85, colors.statusWarning, ["TriangleAlert"]],
+  ]) {
+    agent = {
+      status: "idle",
+      metadata: noFailureMetadata,
+      lastUsage: { contextWindowUsedTokens: context, contextWindowMaxTokens: 100 },
+    };
+    const tree = render();
+    assert.deepEqual(textNodes(tree).map(({ props }) => props.children), ["Last turn", "2 cmds", `Context ${context}%`]);
+    assert.equal(textNodes(tree)[2].props.style[1].color, context >= 85 ? colors.statusWarning : colors.foregroundMuted);
+    assert.equal(tree.props.style.borderLeftColor, color);
+    assert.deepEqual(icons(tree), expectedIcons);
+  }
+
   for (const usage of [undefined, null, {}]) {
-    agent = { status: "idle", lastUsage: usage, metadata: validMetadata };
-    assert.equal(render().props.accessibilityLabel, "Latest turn: 2 commands, 1 failed");
-    const texts = findElements(render(), ({ type }) => type === "Text").map(({ props }) => props.children);
-    assert.deepEqual(texts, ["2 cmds", "·", "1 failed"]);
+    agent = { status: "idle", lastUsage: usage, metadata: noFailureMetadata };
+    const tree = render();
+    assert.equal(tree.props.accessibilityLabel, "Latest turn: 2 commands");
+    assert.equal(tree.props.children[1], null);
+    assert.deepEqual(textNodes(tree).map(({ props }) => props.children), ["Last turn", "2 cmds"]);
   }
   for (const [status, metadata] of [
     ["idle", {}],
@@ -751,11 +870,13 @@ test("turn footer appends and announces usage only for a visible summary with to
   }
 });
 
-test("agent-log keeps historical v1 schema compatibility and exposes explicit status and description", async () => {
+test("agent-log renders historical rows and shows the failure reason before the scrollable log", async () => {
+  let expanded = false;
   const mod = await loadTsModule("../client/agent-log.tsx", {
     "@getpaseo/plugin/client/ui": uiStub,
     "react-native": rnStub,
-  });
+    react: { useState: () => [expanded, (update) => { expanded = update(expanded); }] },
+  }, { jsxRuntime: elementJsxRuntime });
   let transformer;
   let renderer;
   const cleanup = mod.contributeAgentLog({
@@ -797,12 +918,36 @@ test("agent-log keeps historical v1 schema compatibility and exposes explicit st
   });
   assert.deepEqual(norm(transformed.items[0].data), {
     description: "Audit routes",
-    log: "step 1\n\nboom",
+    log: "step 1",
+    error: "boom",
     failed: true,
     status: "failed",
     subAgentType: "explore",
   });
   assert.equal(renderer.schema.safeParse(transformed.items[0].data).success, true);
+
+  const colors = { statusDanger: "#EF4444", statusSuccess: "#22C55E", border: "#303030" };
+  const render = (data) => renderer.Component({ item: { data }, theme: { colors } });
+  const text = (tree) => findElements(tree, ({ type }) => type === "Text").map(({ props }) => props.children);
+  const historical = renderer.schema.parse({ description: "", failed: false, log: "line 1\r\nline 2\r\n" });
+  assert.deepEqual(text(render(historical)), ["Agent log", "2 lines", "Completed"]);
+
+  const failedData = transformed.items[0].data;
+  const collapsed = render(failedData);
+  assert.deepEqual(text(collapsed), ["Agent log · explore", "1 line", "Audit routes", "Failed"]);
+  const [header] = findElements(collapsed, ({ type }) => type === "Pressable");
+  assert.equal(header.props.style({ pressed: false }).borderColor, colors.statusDanger);
+  const badge = header.props.children.at(-1);
+  assert.equal(badge.props.style.flexShrink, 0);
+  assert.equal(badge.props.children[0].props.name, "CircleAlert");
+  header.props.onPress();
+  const expandedTree = render(failedData);
+  const [callout, scrollView] = expandedTree.props.children[1].props.children;
+  assert.deepEqual(text(callout), ["Failure reason", "boom"]);
+  assert.equal(callout.props.style.borderColor, colors.statusDanger);
+  assert.equal(scrollView.type, "ScrollView");
+  assert.equal(scrollView.props.style.maxHeight, 240);
+  assert.deepEqual(text(scrollView), ["step 1"]);
 
   for (const status of ["running", "canceled"]) {
     const out = transformer.transform({
@@ -894,11 +1039,25 @@ test("malformed-tool-call strips raw function_calls XML from assistant messages 
     workspace: "workspace-1",
     children: "Done.",
   });
-  const childTexts = findElements(rendered, (node) => typeof node.props?.children === "string").map(
-    (node) => node.props.children,
-  );
-  assert.ok(childTexts.includes("Done."));
-  assert.ok(childTexts.some((text) => text.includes("not executed") && text.includes("ctx_execute")));
+  for (const [toolNames, label] of [
+    [["ctx_execute"], "ctx_execute"],
+    [["ctx_execute", "another_long_tool_name"], "ctx_execute, another_long_tool_name"],
+    [[], "unknown tool"],
+  ]) {
+    const tree = renderer.Component({ ...props, item: { data: { text: "Done.", toolNames } } });
+    const [title, body] = findElements(tree, ({ type }) => type === "Text");
+    assert.equal(title.props.children, "Tool call not run");
+    assert.equal(title.props.style.color, props.theme.colors.statusWarning);
+    assert.match(body.props.children, /Ask the agent to retry if needed/);
+    assert.ok(body.props.children.includes(`(${label})`));
+    const notice = tree.props.children[1];
+    assert.equal(notice.props.style.alignItems, "flex-start");
+    assert.equal(notice.props.style.borderRadius, 8);
+    const [icon, textContainer] = notice.props.children;
+    assert.equal(icon.props.children.props.name, "CircleAlert");
+    assert.equal(textContainer.props.style.flex, 1);
+    assert.equal(textContainer.props.style.minWidth, 0);
+  }
   cleanup();
 });
 

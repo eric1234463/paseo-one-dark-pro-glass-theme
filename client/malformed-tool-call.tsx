@@ -13,7 +13,7 @@ const schema = z.object({
 
 // Renders an assistant message that contained raw `<atem:function_calls>`
 // XML: the surrounding prose (rendered as Markdown, as Paseo would render
-// the original message) plus one muted line naming the calls that were
+// the original message) plus a warning naming the calls that were
 // emitted as text instead of native tool calls and therefore not executed.
 function MalformedToolCall({ item, theme, workspaceId }: PluginTimelineItemProps<z.infer<typeof schema>>) {
   const { text, toolNames } = item.data;
@@ -24,11 +24,28 @@ function MalformedToolCall({ item, theme, workspaceId }: PluginTimelineItemProps
   return (
     <View style={{ gap: 4 }}>
       {text ? <Markdown {...(workspaceId === undefined ? {} : { workspace: workspaceId })}>{text}</Markdown> : null}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Icon name="CircleAlert" size={12} color={colors.statusWarning} />
-        <Text style={{ fontSize: smallFontSize, color: colors.foregroundMuted }}>
-          {`Malformed tool call was not executed: ${label}`}
-        </Text>
+      <View style={{
+        flexDirection: "row",
+        alignItems: "flex-start",
+        gap: 8,
+        backgroundColor: colors.surface1,
+        borderColor: colors.border,
+        borderWidth: 1,
+        borderRadius: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+      }}>
+        <View style={{ marginTop: 2 }}>
+          <Icon name="CircleAlert" size={12} color={colors.statusWarning} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+          <Text style={{ fontSize: smallFontSize, fontWeight: "600", color: colors.statusWarning }}>
+            Tool call not run
+          </Text>
+          <Text style={{ fontSize: smallFontSize, color: colors.foregroundMuted }}>
+            {`The model printed the tool call (${label}) as text. Ask the agent to retry if needed.`}
+          </Text>
+        </View>
       </View>
     </View>
   );

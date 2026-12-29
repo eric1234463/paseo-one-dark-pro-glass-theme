@@ -13,17 +13,17 @@ export default function contribute(client: PluginClientContext) {
     colors: {
       background: "#141414",
       foreground: "#F5F5F5",
-      raised: "#1B1B1B",
+      raised: "#1D1D1D",
       control: "#2A3A4C", // Shared by Markdown code, table headers, and controls.
-      border: "#242424",
+      border: "#303030",
       accent: "#51A2FF", // Upstream update foreground for contrast with Paseo's dark button text.
       mutedForeground: "#A3A3A3",
       ring: "#346BF1",
       sidebar: "#1C1C1C",
-      sidebarHover: "#2C2C2C",
-      sidebarSelected: "#2A2A2A",
-      surface3: "#1E1E1E",
-      surface4: "#343434",
+      sidebarHover: "#242424",
+      sidebarSelected: "#272E36",
+      surface3: "#222222",
+      surface4: "#383838",
       foregroundExtraMuted: "#949494",
     },
   });
